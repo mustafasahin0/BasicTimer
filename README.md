@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.0-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
+  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.1-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://mustafasahin0.github.io/BasicTimer/"><strong>Live Website &amp; Interactive Demo</strong></a>
 </p>
@@ -49,13 +49,14 @@ Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or po
 - **Pause / Resume**: Press `Space`, click the inline `⏸`/`▶` button, or **Right-click / Option-click** the menubar timer (dims digits and drops CPU to `0.0%`).
 - **Finish alert**: At `00:00`, turns into a crisp Apple `systemRed` pill with 5 smooth GPU-composited pulses, then stays solid red until dismissed (Right-click to dismiss immediately).
 - **Keyboard shortcuts**: `Enter` start · `Space` pause/resume · `r` / `⌘R` reset · `q` / `⌘Q` quit · `Esc` close.
+- **Zero-overhead update check**: Runs a single out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check (no `CFNetwork`/`NSURLSession` loaded in RAM) once after launch and on-demand from the popover footer (`v1.0.1 · Check updates`), opening GitHub Releases in your browser when a newer version is available.
 
 ---
 
 ## Installation
 
 ### Option 1: Download Release DMG
-1. Download [`BasicTimer-1.0.0-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.0-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
+1. Download [`BasicTimer-1.0.1-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.1-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
 2. Open the DMG and drag **BasicTimer** into **Applications**.
 3. **First launch (unsigned open-source build)**: macOS Gatekeeper may warn on first open because this free project is ad-hoc signed rather than notarized with a paid Apple Developer account. Either:
    - **Right-click** `BasicTimer.app` → **Open** → **Open**, *or*
@@ -76,7 +77,7 @@ Other Make targets:
 - `make` — build native architecture `BasicTimer.app`
 - `make universal` — build Universal Binary (`arm64` + `x86_64`) `BasicTimer.app`
 - `make icon` — regenerate `Resources/AppIcon.icns` & `docs/icon.png` from `scripts/make_icon.m`
-- `make dmg` — build `dist/BasicTimer-1.0.0-universal.dmg`
+- `make dmg` — build `dist/BasicTimer-1.0.1-universal.dmg`
 - `make clean` — remove build artifacts
 
 ---

@@ -3,10 +3,133 @@
 #import <QuartzCore/QuartzCore.h>
 #include <malloc/malloc.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <math.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static const char kReleasesLatestURL[] = "https://github.com/mustafasahin0/BasicTimer/releases/latest";
+static const char kReleaseTagPrefix[]  = "https://github.com/mustafasahin0/BasicTimer/releases/tag/";
+
+// -----------------------------------------------------------------------------
+// Pure C out-of-process update check (zero CFNetwork/NSURLSession in RAM)
+// -----------------------------------------------------------------------------
+
+static BOOL parse_semver(const char *s, int *maj, int *min, int *pat) {
+    if (!s) return NO;
+    if (*s == 'v' || *s == 'V') s++;
+    char *e1 = NULL, *e2 = NULL, *e3 = NULL;
+    long a = strtol(s, &e1, 10);
+    if (e1 == s || *e1 != '.' || a < 0 || a > 999) return NO;
+    long b = strtol(e1 + 1, &e2, 10);
+    if (e2 == e1 + 1 || b < 0 || b > 999) return NO;
+    long c = 0;
+    if (*e2 == '.') {
+        c = strtol(e2 + 1, &e3, 10);
+        if (e3 == e2 + 1 || (*e3 != '\0' && *e3 != '\r' && *e3 != '\n') || c < 0 || c > 999) return NO;
+    } else if (*e2 != '\0' && *e2 != '\r' && *e2 != '\n') {
+        return NO;
+    }
+    *maj = (int)a; *min = (int)b; *pat = (int)c;
+    return YES;
+}
+
+static BOOL is_version_newer(const char *candidate, const char *current) {
+    int c1 = 0, c2 = 0, c3 = 0, r1 = 0, r2 = 0, r3 = 0;
+    if (!parse_semver(candidate, &c1, &c2, &c3) || !parse_semver(current, &r1, &r2, &r3)) return NO;
+    if (c1 != r1) return c1 > r1;
+    if (c2 != r2) return c2 > r2;
+    return c3 > r3;
+}
+
+static BOOL extract_github_release_tag(const char *headers, char outTag[16]) {
+    if (!headers) return NO;
+    const size_t prefixLen = sizeof(kReleaseTagPrefix) - 1;
+    const char *p = headers;
+    while (*p) {
+        const char *lineEnd = strchr(p, '\n');
+        size_t lineLen = lineEnd ? (size_t)(lineEnd - p) : strlen(p);
+        if (lineLen > 9 && strncasecmp(p, "location:", 9) == 0) {
+            const char *v = p + 9;
+            const char *limit = p + lineLen;
+            while (v < limit && (*v == ' ' || *v == '\t')) v++;
+            if ((size_t)(limit - v) > prefixLen && strncmp(v, kReleaseTagPrefix, prefixLen) == 0) {
+                const char *tagStart = v + prefixLen;
+                size_t tagLen = 0;
+                while (tagStart + tagLen < limit) {
+                    char ch = tagStart[tagLen];
+                    if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '?' || ch == '#' || ch == '/') break;
+                    tagLen++;
+                }
+                if (tagLen > 0 && tagLen < 16) {
+                    char tmp[16];
+                    memcpy(tmp, tagStart, tagLen);
+                    tmp[tagLen] = '\0';
+                    int a = 0, b = 0, c = 0;
+                    if (parse_semver(tmp, &a, &b, &c)) {
+                        snprintf(outTag, 16, "v%d.%d.%d", a, b, c);
+                        return YES;
+                    }
+                }
+            }
+        }
+        if (!lineEnd) break;
+        p = lineEnd + 1;
+    }
+    return NO;
+}
+
+static BOOL fetch_latest_version_sync(char outTag[16]) {
+    int fds[2];
+    if (pipe(fds) != 0) return NO;
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, fds[0]);
+    posix_spawn_file_actions_addclose(&actions, fds[1]);
+
+    char *const argv[] = {
+        (char *)"curl",
+        (char *)"--proto", (char *)"=https",
+        (char *)"--max-redirs", (char *)"0",
+        (char *)"--connect-timeout", (char *)"4",
+        (char *)"--max-time", (char *)"6",
+        (char *)"-sI",
+        (char *)kReleasesLatestURL,
+        NULL
+    };
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, "/usr/bin/curl", &actions, NULL, argv, NULL);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[1]);
+
+    if (rc != 0) {
+        close(fds[0]);
+        return NO;
+    }
+
+    char buf[2048];
+    size_t total = 0;
+    while (total < sizeof(buf) - 1) {
+        ssize_t n = read(fds[0], buf + total, sizeof(buf) - 1 - total);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    buf[total] = '\0';
+    close(fds[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return extract_github_release_tag(buf, outTag);
+}
 
 // -----------------------------------------------------------------------------
 // Pure C time parsing & adaptive formatting (zero ObjC heap allocations)
@@ -421,6 +544,7 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
 - (void)inputViewDidTogglePause;
 - (void)inputViewDidRequestReset;
 - (void)inputViewDidRequestQuit;
+- (void)inputViewDidRequestUpdateAction;
 - (void)inputViewDidCancel;
 @end
 
@@ -439,44 +563,76 @@ typedef NS_ENUM(int, TimerVisualState) {
     TimerVisualStateFinished = 3,
 };
 
+typedef NS_ENUM(int, UpdateCheckState) {
+    UpdateCheckStateIdle = 0,
+    UpdateCheckStateChecking = 1,
+    UpdateCheckStateUpToDate = 2,
+    UpdateCheckStateAvailable = 3,
+    UpdateCheckStateOffline = 4,
+};
+
 @interface InputView : NSView
 @property (nonatomic, weak) id<InputViewDelegate> delegate;
-- (void)configurePlaceholder:(const char *)placeholder state:(TimerVisualState)state canReplay:(BOOL)canReplay;
+- (void)configurePlaceholder:(const char *)placeholder
+                       state:(TimerVisualState)state
+                   canReplay:(BOOL)canReplay
+              currentVersion:(const char *)currentVersion
+                 updateState:(UpdateCheckState)updateState
+               latestVersion:(const char *)latestVersion;
+- (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion;
 - (void)flashError;
 @end
 
 @implementation InputView {
     char _buf[16];
     char _placeholder[32];
+    char _currentVersion[16];
+    char _latestVersion[16];
     int _len;
-    int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 10..13 = preset 0..3
+    int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 4 = update footer, 10..13 = preset 0..3
     TimerVisualState _timerState;
+    UpdateCheckState _updateState;
     BOOL _canReplay;
     BOOL _errorFlash;
     NSTrackingArea *_trackingArea;
 }
 
-static const NSRect kFieldRect = {{7.0, 39.0}, {134.0, 26.0}};
-static const NSRect kPauseRect = {{147.0, 39.0}, {24.0, 26.0}};
-static const NSRect kResetRect = {{174.0, 39.0}, {24.0, 26.0}};
-static const NSRect kQuitRect  = {{201.0, 39.0}, {24.0, 26.0}};
+static const NSRect kFieldRect  = {{7.0, 57.0}, {134.0, 26.0}};
+static const NSRect kPauseRect  = {{147.0, 57.0}, {24.0, 26.0}};
+static const NSRect kResetRect  = {{174.0, 57.0}, {24.0, 26.0}};
+static const NSRect kQuitRect   = {{201.0, 57.0}, {24.0, 26.0}};
+static const NSRect kUpdateRect = {{112.0, 4.0}, {114.0, 18.0}};
 
 static const int kPresetCount = 4;
 static const char *kPresetLabels[4] = { "5m", "15m", "25m", "50m" };
 static const int kPresetSeconds[4]  = { 300, 900, 1500, 3000 };
 
 static NSRect preset_rect_at(int i) {
-    return NSMakeRect(7.0 + (CGFloat)i * 56.0, 8.0, 50.0, 23.0);
+    return NSMakeRect(7.0 + (CGFloat)i * 56.0, 26.0, 50.0, 23.0);
 }
 
-- (void)configurePlaceholder:(const char *)placeholder state:(TimerVisualState)state canReplay:(BOOL)canReplay {
+- (void)configurePlaceholder:(const char *)placeholder
+                       state:(TimerVisualState)state
+                   canReplay:(BOOL)canReplay
+              currentVersion:(const char *)currentVersion
+                 updateState:(UpdateCheckState)updateState
+               latestVersion:(const char *)latestVersion {
     if (placeholder && placeholder[0] != '\0') {
         strlcpy(_placeholder, placeholder, sizeof(_placeholder));
     } else {
         strlcpy(_placeholder, "5m, 1:30, +5", sizeof(_placeholder));
     }
+    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.0.0", sizeof(_currentVersion));
+    strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
     _timerState = state;
+    _updateState = updateState;
     _canReplay = canReplay;
+}
+
+- (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion {
+    _updateState = updateState;
+    strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
+    [self setNeedsDisplay:YES];
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -763,6 +919,64 @@ static NSRect preset_rect_at(int i) {
         CFRelease(str);
     }
 
+    // 6. Subtle version & update-check footer
+    NSFont *footFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
+    NSFont *footBold = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+    CTFontRef ctFoot = (__bridge CTFontRef)footFont;
+    CTFontRef ctFootBold = (__bridge CTFontRef)footBold;
+    CGColorRef footMuted = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.34 : 0.38);
+    CGColorRef footHover = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.72 : 0.72);
+    CGColorRef footGreen = CGColorCreateSRGB(0.19, isDark ? 0.82 : 0.65, 0.35, isDark ? 0.85 : 0.90);
+
+    CGFloat footY = 9.0;
+    [self drawText:_currentVersion atPoint:NSMakePoint(9.0, footY) font:ctFoot color:footMuted outWidth:NULL];
+
+    char statusLabel[32];
+    CTFontRef rightFont = ctFoot;
+    CGColorRef rightColor = (_hoveredHit == 4) ? footHover : footMuted;
+
+    if (_updateState == UpdateCheckStateAvailable && _latestVersion[0] != '\0') {
+        snprintf(statusLabel, sizeof(statusLabel), "Update %s \xE2\x86\x91", _latestVersion); // ↑
+        rightFont = ctFootBold;
+        rightColor = accent;
+        if (_hoveredHit == 4) {
+            CGPathRef hp = CGPathCreateWithRoundedRect(CGRectMake(130.0, 5.0, 96.0, 16.0), 5.0, 5.0, NULL);
+            CGContextSetRGBFillColor(ctx, 0.04, 0.52, 1.0, isDark ? 0.16 : 0.10);
+            CGContextAddPath(ctx, hp);
+            CGContextFillPath(ctx);
+            CGPathRelease(hp);
+        }
+    } else if (_updateState == UpdateCheckStateChecking) {
+        strlcpy(statusLabel, "Checking...", sizeof(statusLabel));
+        rightColor = footMuted;
+    } else if (_updateState == UpdateCheckStateUpToDate) {
+        strlcpy(statusLabel, "Up to date", sizeof(statusLabel));
+        rightColor = (_hoveredHit == 4) ? footHover : footGreen;
+    } else if (_updateState == UpdateCheckStateOffline) {
+        strlcpy(statusLabel, "Check failed", sizeof(statusLabel));
+    } else {
+        strlcpy(statusLabel, "Check updates", sizeof(statusLabel));
+    }
+
+    CFStringRef rs = CFStringCreateWithCString(kCFAllocatorDefault, statusLabel, kCFStringEncodingUTF8);
+    const void *rkeys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+    const void *rvals[2] = { rightFont, rightColor };
+    CFDictionaryRef rattrs = CFDictionaryCreate(kCFAllocatorDefault, rkeys, rvals, 2,
+                                                &kCFTypeDictionaryKeyCallBacks,
+                                                &kCFTypeDictionaryValueCallBacks);
+    CFAttributedStringRef rastr = CFAttributedStringCreate(kCFAllocatorDefault, rs, rattrs);
+    CTLineRef rline = CTLineCreateWithAttributedString(rastr);
+    double rtw = CTLineGetTypographicBounds(rline, NULL, NULL, NULL);
+    CGContextSetTextPosition(ctx, 223.0 - ceil(rtw), footY);
+    CTLineDraw(rline, ctx);
+    CFRelease(rline);
+    CFRelease(rastr);
+    CFRelease(rattrs);
+    CFRelease(rs);
+
+    CGColorRelease(footMuted);
+    CGColorRelease(footHover);
+    CGColorRelease(footGreen);
     CGColorRelease(presetFg);
     CGColorRelease(fg);
     CGColorRelease(muted);
@@ -777,6 +991,7 @@ static NSRect preset_rect_at(int i) {
     if (NSPointInRect(p, kPauseRect)) return 1;
     if (NSPointInRect(p, kResetRect)) return 2;
     if (NSPointInRect(p, kQuitRect)) return 3;
+    if (NSPointInRect(p, kUpdateRect)) return 4;
     for (int i = 0; i < kPresetCount; i++) {
         if (NSPointInRect(p, preset_rect_at(i))) return 10 + i;
     }
@@ -871,6 +1086,8 @@ static NSRect preset_rect_at(int i) {
         [self.delegate inputViewDidRequestReset];
     } else if (hit == 3) {
         [self.delegate inputViewDidRequestQuit];
+    } else if (hit == 4) {
+        [self.delegate inputViewDidRequestUpdateAction];
     } else if (hit >= 10 && hit < 10 + kPresetCount) {
         [self.delegate inputViewDidSubmitSeconds:kPresetSeconds[hit - 10]];
     }
@@ -896,9 +1113,21 @@ static NSRect preset_rect_at(int i) {
     NSTimeInterval _pausedRemaining;
     int _lastDurationSeconds;
     TimerVisualState _state;
+    char _currentVersion[16];
+    char _latestVersion[16];
+    UpdateCheckState _updateState;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (ver.length > 0 && ver.length < 14) {
+        snprintf(_currentVersion, sizeof(_currentVersion), "v%s", [ver UTF8String]);
+    } else {
+        strlcpy(_currentVersion, "v1.0.1", sizeof(_currentVersion));
+    }
+    _latestVersion[0] = '\0';
+    _updateState = UpdateCheckStateIdle;
+
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:48.0];
     NSStatusBarButton *btn = _statusItem.button;
     btn.title = @"";
@@ -916,6 +1145,51 @@ static NSRect preset_rect_at(int i) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         malloc_zone_pressure_relief(NULL, 0);
+    });
+
+    // Silent one-shot out-of-process update check 3s after launch (zero CFNetwork in RAM)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self checkForUpdatesInteractive:NO];
+    });
+}
+
+- (void)checkForUpdatesInteractive:(BOOL)interactive {
+    if (_updateState == UpdateCheckStateChecking) return;
+    if (interactive) {
+        _updateState = UpdateCheckStateChecking;
+        if ([_panel.contentView isKindOfClass:[InputView class]]) {
+            [(InputView *)_panel.contentView updateFooterState:_updateState latestVersion:_latestVersion];
+        }
+    }
+
+    typedef struct { char s[16]; } VerStr;
+    VerStr curCopy = {{0}};
+    strlcpy(curCopy.s, _currentVersion, sizeof(curCopy.s));
+
+    __weak AppDelegate *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
+        VerStr foundTag = {{0}};
+        BOOL ok = fetch_latest_version_sync(foundTag.s);
+        BOOL newer = ok && is_version_newer(foundTag.s, curCopy.s);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppDelegate *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (newer) {
+                strlcpy(strongSelf->_latestVersion, foundTag.s, sizeof(strongSelf->_latestVersion));
+                strongSelf->_updateState = UpdateCheckStateAvailable;
+            } else if (ok) {
+                strongSelf->_latestVersion[0] = '\0';
+                strongSelf->_updateState = interactive ? UpdateCheckStateUpToDate : UpdateCheckStateIdle;
+            } else {
+                strongSelf->_updateState = interactive ? UpdateCheckStateOffline : UpdateCheckStateIdle;
+            }
+            if ([strongSelf->_panel.contentView isKindOfClass:[InputView class]]) {
+                [(InputView *)strongSelf->_panel.contentView updateFooterState:strongSelf->_updateState
+                                                                 latestVersion:strongSelf->_latestVersion];
+            }
+        });
     });
 }
 
@@ -957,7 +1231,7 @@ static NSRect preset_rect_at(int i) {
     if (!screen) screen = btn.window.screen ?: [NSScreen mainScreen];
 
     NSRect vf = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 875);
-    CGFloat w = 232.0, h = 72.0;
+    CGFloat w = 232.0, h = 90.0;
 
     NSRect btnScreenRect = btn.window ? [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
     CGFloat x, y;
@@ -997,9 +1271,18 @@ static NSRect preset_rect_at(int i) {
         format_exact_peek(remSec, "paused", peek);
     }
 
+    if (_updateState == UpdateCheckStateUpToDate || _updateState == UpdateCheckStateOffline) {
+        _updateState = UpdateCheckStateIdle;
+    }
+
     InputView *iv = [[InputView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     iv.delegate = self;
-    [iv configurePlaceholder:peek state:_state canReplay:(_lastDurationSeconds > 0)];
+    [iv configurePlaceholder:peek
+                       state:_state
+                   canReplay:(_lastDurationSeconds > 0)
+              currentVersion:_currentVersion
+                 updateState:_updateState
+               latestVersion:_latestVersion];
     panel.contentView = iv;
 
     _panel = panel;
@@ -1094,6 +1377,18 @@ static NSRect preset_rect_at(int i) {
     [self closeInputPanel];
     [self stopTimer];
     [NSApp terminate:nil];
+}
+
+- (void)inputViewDidRequestUpdateAction {
+    if (_updateState == UpdateCheckStateAvailable) {
+        [self closeInputPanel];
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:kReleasesLatestURL]];
+        if (url) {
+            [[NSWorkspace sharedWorkspace] openURL:url];
+        }
+    } else {
+        [self checkForUpdatesInteractive:YES];
+    }
 }
 
 - (void)inputViewDidCancel {

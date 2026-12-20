@@ -446,14 +446,14 @@
         Enter a time, watch it count down in your macOS menubar, and get a pulsing red alert at <code>00:00</code>. That's it.
       </p>
       <div class="cta-row">
-        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.0-universal.dmg">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.1-universal.dmg">
           ↓ Download BasicTimer.dmg
         </a>
         <a id="source-btn" class="btn btn-secondary" href="https://github.com/mustafasahin0/BasicTimer" target="_blank" rel="noopener">
           View Source
         </a>
       </div>
-      <p class="meta-note">v1.0.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · MIT License</p>
+      <p class="meta-note">v1.0.1 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · MIT License</p>
     </header>
 
     <!-- Live Interactive Demo -->
@@ -484,6 +484,10 @@
             <button class="preset-btn" data-sec="900">15m</button>
             <button class="preset-btn" data-sec="1500">25m</button>
             <button class="preset-btn" data-sec="3000">50m</button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:1px 3px 0;font-size:10.5px;color:rgba(255,255,255,0.36);">
+            <span>v1.0.1</span>
+            <span style="color:rgba(48,209,88,0.85);">Up to date</span>
           </div>
         </div>
         <p class="demo-hint">Interactive preview — type <code>3s</code> + Enter to see the red finish pulse, or click any preset.</p>
@@ -558,7 +562,7 @@ cd BasicTimer && make install</pre>
         const user = host.replace('.github.io', '');
         const repo = window.location.pathname.split('/').filter(Boolean)[0] || 'BasicTimer';
         const base = `https://github.com/${user}/${repo}`;
-        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.0.0-universal.dmg`;
+        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.0.1-universal.dmg`;
         document.getElementById('source-btn').href = base;
         document.getElementById('nav-github').href = base;
       }

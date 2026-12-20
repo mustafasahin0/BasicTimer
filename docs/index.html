@@ -446,14 +446,14 @@
         Enter a time, watch it count down in your macOS menubar, and get a pulsing red alert at <code>00:00</code>. That's it.
       </p>
       <div class="cta-row">
-        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.1-universal.dmg">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.1.0-universal.dmg">
           ↓ Download BasicTimer.dmg
         </a>
         <a id="source-btn" class="btn btn-secondary" href="https://github.com/mustafasahin0/BasicTimer" target="_blank" rel="noopener">
           View Source
         </a>
       </div>
-      <p class="meta-note">v1.0.1 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · MIT License</p>
+      <p class="meta-note">v1.1.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · Homebrew Cask · MIT License</p>
     </header>
 
     <!-- Live Interactive Demo -->
@@ -486,7 +486,7 @@
             <button class="preset-btn" data-sec="3000">50m</button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;padding:1px 3px 0;font-size:10.5px;color:rgba(255,255,255,0.36);">
-            <span>v1.0.1</span>
+            <span>v1.1.0</span>
             <span style="color:rgba(48,209,88,0.85);">Up to date</span>
           </div>
         </div>
@@ -541,7 +541,9 @@
 
     <h2 id="install" class="section-title">Install &amp; First Launch</h2>
     <section class="install-box">
-      <p>Download the DMG, drag <strong>BasicTimer</strong> to <strong>Applications</strong>. Because this free open-source release is ad-hoc signed rather than notarized, right-click → <strong>Open</strong> on first launch or run:</p>
+      <p>Install &amp; stay up to date with <strong>Homebrew</strong>:</p>
+      <pre>brew install --cask --no-quarantine mustafasahin0/tap/basictimer</pre>
+      <p style="margin-top:16px;">Or download the DMG and drag <strong>BasicTimer</strong> to <strong>Applications</strong>. Because this free open-source release is ad-hoc signed rather than notarized, right-click → <strong>Open</strong> on first launch or run:</p>
       <pre>xattr -cr /Applications/BasicTimer.app</pre>
       <p style="margin-top:16px;">Or compile from source in ~1 second (requires Xcode Command Line Tools):</p>
       <pre>git clone https://github.com/mustafasahin0/BasicTimer.git
@@ -562,7 +564,7 @@ cd BasicTimer && make install</pre>
         const user = host.replace('.github.io', '');
         const repo = window.location.pathname.split('/').filter(Boolean)[0] || 'BasicTimer';
         const base = `https://github.com/${user}/${repo}`;
-        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.0.1-universal.dmg`;
+        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.1.0-universal.dmg`;
         document.getElementById('source-btn').href = base;
         document.getElementById('nav-github').href = base;
       }
@@ -611,7 +613,7 @@ cd BasicTimer && make install</pre>
           const s = String(sec % 60).padStart(2, '0');
           return `${m}:${s}`;
         }
-        const mins = Math.ceil(sec / 60);
+        const mins = Math.floor((sec - 1) / 60);
         if (mins >= 60) return `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, '0')}m`;
         return `${mins}m`;
       }
@@ -648,7 +650,7 @@ cd BasicTimer && make install</pre>
           const remSec = Math.ceil(rem - 0.05);
           timerEl.textContent = fmtAdaptive(remSec);
           pauseBtn.textContent = '⏸';
-          const nextBoundary = remSec > 60 ? (Math.ceil(remSec / 60) - 1) * 60 : remSec - 1;
+          const nextBoundary = remSec > 60 ? Math.floor((remSec - 1) / 60) * 60 : remSec - 1;
           const delayMs = Math.max(50, (rem - nextBoundary) * 1000);
           tid = setTimeout(render, delayMs);
         }

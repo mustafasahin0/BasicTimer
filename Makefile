@@ -1,4 +1,4 @@
-VERSION := 1.0.1
+VERSION := 1.1.0
 APP := BasicTimer.app
 BIN := $(APP)/Contents/MacOS/BasicTimer
 PLIST := $(APP)/Contents/Info.plist

@@ -241,7 +241,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CTFontRef fFont = (__bridge CTFontRef)[NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     CGColorRef fMuted = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.34);
     CGColorRef fGreen = CGColorCreateSRGB(0.19, 0.82, 0.35, 0.85);
-    draw_str(ctx, "v1.0.1", 9.0, 9.0, fFont, fMuted, NULL);
+    draw_str(ctx, "v1.1.0", 9.0, 9.0, fFont, fMuted, NULL);
     const char *upd = "Up to date";
     CGFloat uw = measure_str(upd, fFont);
     draw_str(ctx, upd, 223.0 - ceil(uw), 9.0, fFont, fGreen, NULL);
@@ -294,7 +294,7 @@ int main(int argc, const char *argv[]) {
         CGRect leftCard = CGRectMake(24.0, 24.0, 396.0, 268.0);
         draw_rounded_card(ctx, leftCard, 14.0);
         CGFloat tcx = 0;
-        draw_menubar(ctx, leftCard, "25m", NO, NO, &tcx);
+        draw_menubar(ctx, leftCard, "24m", NO, NO, &tcx);
         draw_popover(ctx, floor(tcx - 116.0), CGRectGetMaxY(leftCard) - 28.0 - 90.0 - 10.0);
 
         draw_str(ctx, "Compact Zero-TextKit Popover", leftCard.origin.x + 20.0, leftCard.origin.y + 42.0, capBold, fgMain, NULL);

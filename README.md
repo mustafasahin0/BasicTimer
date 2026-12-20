@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.1-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
+  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.1.0-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://mustafasahin0.github.io/BasicTimer/"><strong>Live Website &amp; Interactive Demo</strong></a>
 </p>
@@ -43,20 +43,30 @@ Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or po
 ## Features
 
 - **Menubar-only**: Click `00:00`, enter a duration, press **Enter**.
-- **Flexible time formats**: `5` (5 min), `0.5` (30 sec), `45s`, `2m`, `1h`, `1:30`, `1:05:00`, or `+5` / `+30s` to extend a running timer.
+- **Flexible time formats**: `5` (5 min), `0.5` (30 sec), `45s`, `1h30m`, `1m30s`, `1:30`, `1:05:00`, plus `+5` / `-5` to extend or trim a running timer.
 - **1-click study/work presets**: `5m` · `15m` · `25m` · `50m` (Pomodoro & 50/10 deep work).
-- **Exact `MM:SS` peek**: Click the menubar while in minute mode (`25m`) to see exact time remaining (`24:17 left`).
+- **Live `MM:SS` peek**: Click the menubar during minute mode (`24m`) to watch the exact countdown (`24:17 left`) tick live while the popover is open.
+- **Sleep-aware clock**: Uses `CLOCK_MONOTONIC_RAW` + `NSWorkspaceDidWakeNotification`, so closing your MacBook lid never drifts or freezes the countdown.
 - **Pause / Resume**: Press `Space`, click the inline `⏸`/`▶` button, or **Right-click / Option-click** the menubar timer (dims digits and drops CPU to `0.0%`).
 - **Finish alert**: At `00:00`, turns into a crisp Apple `systemRed` pill with 5 smooth GPU-composited pulses, then stays solid red until dismissed (Right-click to dismiss immediately).
 - **Keyboard shortcuts**: `Enter` start · `Space` pause/resume · `r` / `⌘R` reset · `q` / `⌘Q` quit · `Esc` close.
-- **Zero-overhead update check**: Runs a single out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check (no `CFNetwork`/`NSURLSession` loaded in RAM) once after launch and on-demand from the popover footer (`v1.0.1 · Check updates`), opening GitHub Releases in your browser when a newer version is available.
+- **Zero-overhead update check**: Runs a single out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check (no `CFNetwork`/`NSURLSession` loaded in RAM) once after launch and on-demand from the popover footer (`v1.1.0 · Check updates`), opening GitHub Releases in your browser when a newer version is available.
 
 ---
 
 ## Installation
 
-### Option 1: Download Release DMG
-1. Download [`BasicTimer-1.0.1-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.1-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
+### Option 1: Homebrew (Recommended for easy updates)
+```bash
+brew install --cask --no-quarantine mustafasahin0/tap/basictimer
+```
+Update anytime with:
+```bash
+brew upgrade --cask basictimer
+```
+
+### Option 2: Download Release DMG
+1. Download [`BasicTimer-1.1.0-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.1.0-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
 2. Open the DMG and drag **BasicTimer** into **Applications**.
 3. **First launch (unsigned open-source build)**: macOS Gatekeeper may warn on first open because this free project is ad-hoc signed rather than notarized with a paid Apple Developer account. Either:
    - **Right-click** `BasicTimer.app` → **Open** → **Open**, *or*
@@ -65,7 +75,7 @@ Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or po
      xattr -cr /Applications/BasicTimer.app
      ```
 
-### Option 2: Build from Source (macOS 13+, Xcode Command Line Tools)
+### Option 3: Build from Source (macOS 13+, Xcode Command Line Tools)
 ```bash
 git clone https://github.com/mustafasahin0/BasicTimer.git
 cd BasicTimer
@@ -77,7 +87,7 @@ Other Make targets:
 - `make` — build native architecture `BasicTimer.app`
 - `make universal` — build Universal Binary (`arm64` + `x86_64`) `BasicTimer.app`
 - `make icon` — regenerate `Resources/AppIcon.icns` & `docs/icon.png` from `scripts/make_icon.m`
-- `make dmg` — build `dist/BasicTimer-1.0.1-universal.dmg`
+- `make dmg` — build `dist/BasicTimer-1.1.0-universal.dmg`
 - `make clean` — remove build artifacts
 
 ---

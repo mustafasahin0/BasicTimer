@@ -10,10 +10,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char kReleasesLatestURL[] = "https://github.com/mustafasahin0/BasicTimer/releases/latest";
 static const char kReleaseTagPrefix[]  = "https://github.com/mustafasahin0/BasicTimer/releases/tag/";
+
+// Sleep-aware monotonic clock (keeps advancing while Mac lid is closed / asleep)
+static double monotonic_now_seconds(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9;
+}
 
 // -----------------------------------------------------------------------------
 // Pure C out-of-process update check (zero CFNetwork/NSURLSession in RAM)
@@ -183,19 +189,46 @@ static int parse_time_seconds(const char *raw) {
             total = h * 3600.0 + m * 60.0 + s;
         }
     } else {
-        char last = buf[len - 1];
-        double mult = 60.0;
-        if (last == 's') { mult = 1.0; buf[len - 1] = '\0'; }
-        else if (last == 'm') { mult = 60.0; buf[len - 1] = '\0'; }
-        else if (last == 'h') { mult = 3600.0; buf[len - 1] = '\0'; }
-        char *end = NULL;
-        double v = strtod(buf, &end);
-        if (*end != '\0' || end == buf || v <= 0.0) return 0;
-        total = v * mult;
+        // Plain number with no unit defaults to minutes ("5" -> 300s, "0.5" -> 30s)
+        char *plainEnd = NULL;
+        double plainVal = strtod(buf, &plainEnd);
+        if (plainEnd != buf && *plainEnd == '\0') {
+            if (plainVal <= 0.0) return 0;
+            total = plainVal * 60.0;
+        } else {
+            // Single or compound unit tokens ("45s", "1h30m", "1m 30s", "2h15m30s")
+            const char *p = buf;
+            unsigned seenMask = 0;
+            while (*p) {
+                while (*p && isspace((unsigned char)*p)) p++;
+                if (*p == '\0') break;
+                char *end = NULL;
+                double v = strtod(p, &end);
+                if (end == p || v < 0.0) return 0;
+                char unit = *end;
+                double mult = 0.0;
+                unsigned bit = 0;
+                if (unit == 'h') { mult = 3600.0; bit = 1; }
+                else if (unit == 'm') { mult = 60.0; bit = 2; }
+                else if (unit == 's') { mult = 1.0; bit = 4; }
+                else return 0;
+                if (seenMask & bit) return 0;
+                seenMask |= bit;
+                total += v * mult;
+                p = end + 1;
+            }
+            if (seenMask == 0 || total <= 0.0) return 0;
+        }
     }
 
     int rounded = (int)llround(total);
     return rounded > 0 ? rounded : 0;
+}
+
+static CGFloat status_width_for_text(const char *text, int len) {
+    if (len >= 6) return 64.0;
+    if (len == 5 && text && text[1] == 'h') return 56.0;
+    return 48.0;
 }
 
 // Formats remaining seconds into ASCII buffer & returns length (<= 6 for <100h).
@@ -216,7 +249,7 @@ static int format_adaptive_time(int remSec, char out[8]) {
         out[5] = '\0';
         return 5;
     }
-    int mins = (remSec + 59) / 60;
+    int mins = (remSec - 1) / 60;
     if (mins >= 60) {
         int h = mins / 60;
         int m = mins % 60;
@@ -579,6 +612,7 @@ typedef NS_ENUM(int, UpdateCheckState) {
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
                latestVersion:(const char *)latestVersion;
+- (void)updatePlaceholder:(const char *)placeholder;
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion;
 - (void)flashError;
 @end
@@ -620,13 +654,22 @@ static NSRect preset_rect_at(int i) {
     if (placeholder && placeholder[0] != '\0') {
         strlcpy(_placeholder, placeholder, sizeof(_placeholder));
     } else {
-        strlcpy(_placeholder, "5m, 1:30, +5", sizeof(_placeholder));
+        strlcpy(_placeholder, "5m, 1h30m, +5", sizeof(_placeholder));
     }
-    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.0.0", sizeof(_currentVersion));
+    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.1.0", sizeof(_currentVersion));
     strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
     _timerState = state;
     _updateState = updateState;
     _canReplay = canReplay;
+}
+
+- (void)updatePlaceholder:(const char *)placeholder {
+    if (!placeholder) return;
+    if (strcmp(_placeholder, placeholder) == 0) return;
+    strlcpy(_placeholder, placeholder, sizeof(_placeholder));
+    if (_len == 0) {
+        [self setNeedsDisplay:YES];
+    }
 }
 
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion {
@@ -1058,8 +1101,8 @@ static NSRect preset_rect_at(int i) {
         if (ch == ' ') { [self.delegate inputViewDidTogglePause]; return; }
         if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
         if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
-        if (ch == '+') {
-            _buf[_len++] = '+';
+        if (ch == '+' || ch == '-') {
+            _buf[_len++] = (char)ch;
             _buf[_len] = '\0';
             _errorFlash = NO;
             [self setNeedsDisplay:YES];
@@ -1068,7 +1111,7 @@ static NSRect preset_rect_at(int i) {
     }
 
     if (_len < 15 &&
-        ((ch >= '0' && ch <= '9') || ch == ':' || ch == '.' ||
+        ((ch >= '0' && ch <= '9') || ch == ':' || ch == '.' || ch == ' ' ||
          ch == 's' || ch == 'S' || ch == 'm' || ch == 'M' || ch == 'h' || ch == 'H')) {
         _buf[_len++] = (char)tolower((int)ch);
         _buf[_len] = '\0';
@@ -1109,8 +1152,9 @@ static NSRect preset_rect_at(int i) {
     id _globalClickMonitor;
     BOOL _panelBecameKey;
     dispatch_source_t _timer;
-    NSTimeInterval _endUptime;
-    NSTimeInterval _pausedRemaining;
+    dispatch_source_t _popoverTimer;
+    double _endMonotonic;
+    double _pausedRemaining;
     int _lastDurationSeconds;
     TimerVisualState _state;
     char _currentVersion[16];
@@ -1123,7 +1167,7 @@ static NSRect preset_rect_at(int i) {
     if (ver.length > 0 && ver.length < 14) {
         snprintf(_currentVersion, sizeof(_currentVersion), "v%s", [ver UTF8String]);
     } else {
-        strlcpy(_currentVersion, "v1.0.1", sizeof(_currentVersion));
+        strlcpy(_currentVersion, "v1.1.0", sizeof(_currentVersion));
     }
     _latestVersion[0] = '\0';
     _updateState = UpdateCheckStateIdle;
@@ -1140,6 +1184,13 @@ static NSRect preset_rect_at(int i) {
     [btn addSubview:_displayView];
     _state = TimerVisualStateIdle;
     [_displayView setDisplayText:"00:00" length:5 isRed:NO];
+    [self updateAccessibilityWithText:"00:00"];
+
+    // Re-sync countdown immediately when Mac wakes from sleep / lid open
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
+                                                           selector:@selector(systemDidWake:)
+                                                               name:NSWorkspaceDidWakeNotification
+                                                             object:nil];
 
     // Return fragmented AppKit startup heap pages to the OS after launch settles
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
@@ -1152,6 +1203,27 @@ static NSRect preset_rect_at(int i) {
                    dispatch_get_main_queue(), ^{
         [self checkForUpdatesInteractive:NO];
     });
+}
+
+- (void)systemDidWake:(NSNotification *)notification {
+    if (_state == TimerVisualStateRunning) {
+        [self updateAndSchedule];
+    }
+}
+
+- (void)updateAccessibilityWithText:(const char *)text {
+    if (!_statusItem.button || !text) return;
+    char buf[48];
+    if (_state == TimerVisualStateFinished) {
+        strlcpy(buf, "BasicTimer finished, 00:00", sizeof(buf));
+    } else if (_state == TimerVisualStatePaused) {
+        snprintf(buf, sizeof(buf), "BasicTimer paused, %s", text);
+    } else if (_state == TimerVisualStateRunning) {
+        snprintf(buf, sizeof(buf), "BasicTimer %s remaining", text);
+    } else {
+        strlcpy(buf, "BasicTimer idle", sizeof(buf));
+    }
+    _statusItem.button.accessibilityTitle = [NSString stringWithUTF8String:buf];
 }
 
 - (void)checkForUpdatesInteractive:(BOOL)interactive {
@@ -1189,6 +1261,11 @@ static NSRect preset_rect_at(int i) {
                 [(InputView *)strongSelf->_panel.contentView updateFooterState:strongSelf->_updateState
                                                                  latestVersion:strongSelf->_latestVersion];
             }
+            // Reclaim transient worker-thread heap pages left over from the update check
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(), ^{
+                malloc_zone_pressure_relief(NULL, 0);
+            });
         });
     });
 }
@@ -1264,7 +1341,7 @@ static NSRect preset_rect_at(int i) {
 
     char peek[32] = "";
     if (_state == TimerVisualStateRunning) {
-        int remSec = (int)ceil(MAX(0.0, _endUptime - [NSProcessInfo processInfo].systemUptime));
+        int remSec = (int)ceil(MAX(0.0, _endMonotonic - monotonic_now_seconds()));
         format_exact_peek(remSec, "left", peek);
     } else if (_state == TimerVisualStatePaused) {
         int remSec = (int)ceil(MAX(0.0, _pausedRemaining));
@@ -1302,9 +1379,34 @@ static NSRect preset_rect_at(int i) {
                                                                  handler:^(NSEvent *e) {
         [weakSelf closeInputPanel];
     }];
+
+    // Live 1s exact MM:SS peek ONLY while the popover is open and timer is running
+    if (_state == TimerVisualStateRunning) {
+        dispatch_source_t pt = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(pt,
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                                  (uint64_t)(1 * NSEC_PER_SEC),
+                                  (uint64_t)(100 * NSEC_PER_MSEC));
+        dispatch_source_set_event_handler(pt, ^{
+            AppDelegate *s = weakSelf;
+            if (!s || !s->_panel || s->_state != TimerVisualStateRunning) return;
+            int remSec = (int)ceil(MAX(0.0, s->_endMonotonic - monotonic_now_seconds()));
+            char livePeek[32];
+            format_exact_peek(remSec, "left", livePeek);
+            if ([s->_panel.contentView isKindOfClass:[InputView class]]) {
+                [(InputView *)s->_panel.contentView updatePlaceholder:livePeek];
+            }
+        });
+        _popoverTimer = pt;
+        dispatch_resume(pt);
+    }
 }
 
 - (void)closeInputPanel {
+    if (_popoverTimer) {
+        dispatch_source_cancel(_popoverTimer);
+        _popoverTimer = nil;
+    }
     if (!_panel) return;
     if (_globalClickMonitor) {
         [NSEvent removeMonitor:_globalClickMonitor];
@@ -1332,9 +1434,10 @@ static NSRect preset_rect_at(int i) {
 }
 
 - (void)inputViewDidSubmitText:(const char *)text {
-    if (text && text[0] == '+') {
-        int addSec = parse_time_seconds(text + 1);
-        if (addSec <= 0) {
+    if (text && (text[0] == '+' || text[0] == '-')) {
+        int sign = (text[0] == '-') ? -1 : 1;
+        int deltaSec = parse_time_seconds(text + 1);
+        if (deltaSec <= 0) {
             NSBeep();
             if ([_panel.contentView isKindOfClass:[InputView class]]) {
                 [(InputView *)_panel.contentView flashError];
@@ -1342,7 +1445,7 @@ static NSRect preset_rect_at(int i) {
             return;
         }
         [self closeInputPanel];
-        [self extendTimerBySeconds:addSec];
+        [self adjustTimerBySeconds:(sign * deltaSec)];
         return;
     }
 
@@ -1402,11 +1505,12 @@ static NSRect preset_rect_at(int i) {
     [_displayView setPausedDimmed:NO];
     if (_statusItem.length != 48.0) _statusItem.length = 48.0;
     [_displayView setDisplayText:"00:00" length:5 isRed:NO];
+    [self updateAccessibilityWithText:"00:00"];
 }
 
 - (void)togglePauseResume {
     if (_state == TimerVisualStateRunning) {
-        double rem = _endUptime - [NSProcessInfo processInfo].systemUptime;
+        double rem = _endMonotonic - monotonic_now_seconds();
         if (rem <= 0.05) {
             [self updateAndSchedule];
             return;
@@ -1415,8 +1519,11 @@ static NSRect preset_rect_at(int i) {
         _pausedRemaining = rem;
         _state = TimerVisualStatePaused;
         [_displayView setPausedDimmed:YES];
+        char text[8];
+        format_adaptive_time((int)ceil(rem - 0.05), text);
+        [self updateAccessibilityWithText:text];
     } else if (_state == TimerVisualStatePaused) {
-        _endUptime = [NSProcessInfo processInfo].systemUptime + _pausedRemaining;
+        _endMonotonic = monotonic_now_seconds() + _pausedRemaining;
         _pausedRemaining = 0;
         _state = TimerVisualStateRunning;
         [_displayView setPausedDimmed:NO];
@@ -1426,20 +1533,31 @@ static NSRect preset_rect_at(int i) {
     }
 }
 
-- (void)extendTimerBySeconds:(int)addSec {
+- (void)adjustTimerBySeconds:(int)deltaSec {
     if (_state == TimerVisualStateRunning) {
-        _endUptime += (NSTimeInterval)addSec;
+        _endMonotonic += (double)deltaSec;
         [self updateAndSchedule];
     } else if (_state == TimerVisualStatePaused) {
-        _pausedRemaining += (NSTimeInterval)addSec;
+        _pausedRemaining += (double)deltaSec;
+        if (_pausedRemaining <= 0.05) {
+            [self stopTimer];
+            _state = TimerVisualStateFinished;
+            _pausedRemaining = 0;
+            [_displayView setPausedDimmed:NO];
+            if (_statusItem.length != 48.0) _statusItem.length = 48.0;
+            [_displayView setDisplayText:"00:00" length:5 isRed:YES];
+            [self updateAccessibilityWithText:"00:00"];
+            return;
+        }
         int remSec = (int)ceil(_pausedRemaining - 0.05);
         char text[8];
         int len = format_adaptive_time(remSec, text);
-        CGFloat targetWidth = (len >= 6) ? 62.0 : 48.0;
+        CGFloat targetWidth = status_width_for_text(text, len);
         if (_statusItem.length != targetWidth) _statusItem.length = targetWidth;
         [_displayView setDisplayText:text length:len isRed:NO];
-    } else {
-        [self startTimerWithSeconds:addSec];
+        [self updateAccessibilityWithText:text];
+    } else if (deltaSec > 0) {
+        [self startTimerWithSeconds:deltaSec];
     }
 }
 
@@ -1447,7 +1565,7 @@ static NSRect preset_rect_at(int i) {
     [self stopTimer];
     _lastDurationSeconds = seconds;
     _pausedRemaining = 0;
-    _endUptime = [NSProcessInfo processInfo].systemUptime + (NSTimeInterval)seconds;
+    _endMonotonic = monotonic_now_seconds() + (double)seconds;
     _state = TimerVisualStateRunning;
     [_displayView setPausedDimmed:NO];
     [self updateAndSchedule];
@@ -1463,14 +1581,15 @@ static NSRect preset_rect_at(int i) {
 - (void)updateAndSchedule {
     if (_state != TimerVisualStateRunning) return;
 
-    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
-    double rem = _endUptime - now;
+    double now = monotonic_now_seconds();
+    double rem = _endMonotonic - now;
     if (rem <= 0.05) {
         [self stopTimer];
         _state = TimerVisualStateFinished;
         [_displayView setPausedDimmed:NO];
         if (_statusItem.length != 48.0) _statusItem.length = 48.0;
         [_displayView setDisplayText:"00:00" length:5 isRed:YES];
+        [self updateAccessibilityWithText:"00:00"];
         return;
     }
 
@@ -1478,16 +1597,17 @@ static NSRect preset_rect_at(int i) {
     char text[8];
     int len = format_adaptive_time(remSec, text);
 
-    CGFloat targetWidth = (len >= 6) ? 62.0 : 48.0;
+    CGFloat targetWidth = status_width_for_text(text, len);
     if (_statusItem.length != targetWidth) {
         _statusItem.length = targetWidth;
     }
     [_displayView setDisplayText:text length:len isRed:NO];
+    [self updateAccessibilityWithText:text];
 
     double nextBoundarySec;
     if (remSec > 60) {
-        int mins = (remSec + 59) / 60;
-        nextBoundarySec = (double)((mins - 1) * 60);
+        int mins = (remSec - 1) / 60;
+        nextBoundarySec = (double)(mins * 60);
     } else {
         nextBoundarySec = (double)(remSec - 1);
     }
@@ -1497,6 +1617,7 @@ static NSRect preset_rect_at(int i) {
 
     uint64_t delayNs = (uint64_t)(delay * (double)NSEC_PER_SEC);
     uint64_t leewayNs = (delay >= 5.0) ? (500ULL * NSEC_PER_MSEC) : (100ULL * NSEC_PER_MSEC);
+    dispatch_time_t fireAt = dispatch_walltime(NULL, (int64_t)delayNs);
 
     if (!_timer) {
         dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -1505,10 +1626,10 @@ static NSRect preset_rect_at(int i) {
             [weakSelf updateAndSchedule];
         });
         _timer = t;
-        dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+        dispatch_source_set_timer(t, fireAt, DISPATCH_TIME_FOREVER, leewayNs);
         dispatch_resume(t);
     } else {
-        dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+        dispatch_source_set_timer(_timer, fireAt, DISPATCH_TIME_FOREVER, leewayNs);
     }
 }
 

@@ -15,23 +15,6 @@ Every change MUST preserve BasicTimer's zero-bloat architecture (enforced in `.g
 
 ---
 
-## Repository Map
-
-- `BasicTimer.m` — Entire application:
-  - Pure-C out-of-process GitHub Releases update checker (`/usr/bin/curl`).
-  - Pure-C time parser (`parse_time_seconds`, `@HH:MM` target clock times, `+5`/`-5` adjustments, shorthands, preset persistence) and formatter.
-  - `TimerDisplayView` — Direct `CALayer` glyph-atlas menubar renderer + 1.5px progress hairline.
-  - `KeyPanel` & `InputView` — Ephemeral CoreGraphics popover (no TextKit).
-  - `AppDelegate` — Adaptive `dispatch_source_t` scheduler, sleep/clock-jump recovery, finish pulse animation, and `basictimer://` URL scheme handler.
-- `tests/test_basictimer.m` — Pure-C unit test suite (`#define BASICTIMER_TEST_HARNESS 1` + `#include "../BasicTimer.m"`).
-- `Info.plist` & `Makefile` — Bundle metadata (`basictimer://` scheme, version) and build/test/DMG/icon targets.
-- `Resources/AppIcon.icns` — Official Apple `iconutil` Retina app icon.
-- `scripts/make_icon.m` & `scripts/make_preview.m` — Reproducible icon and README/web preview generators.
-- `docs/` — GitHub Pages landing page & interactive web demo (`index.html`, `llms.txt`, `icon.png`, `preview.png`, `robots.txt`, `sitemap.xml`).
-- `CHANGELOG.md` — Source of truth for GitHub Release notes (auto-extracted by `.github/workflows/release.yml`).
-
----
-
 ## Architecture Invariants (Do Not Regress)
 
 1. **Direct `CALayer` glyph-atlas rendering**: Digits are pre-rendered once into a Retina sprite sheet (~46 KB) and updated by swapping `CALayer.contentsRect` only on changed slots. Never switch to `NSStatusBarButtonCell` / `NSTextField` string redraws (avoids Auto Layout, `FBSScene` IPC, and CoreText redraw churn).

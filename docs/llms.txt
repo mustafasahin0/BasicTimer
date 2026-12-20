@@ -1,0 +1,55 @@
+# BasicTimer
+
+> Free, MIT open-source, ultra-minimal native macOS menu bar countdown & Pomodoro timer engineered for near-zero CPU and memory usage (13 MB RAM, 0.0% idle CPU, 220 KB Universal Binary).
+
+BasicTimer is a single-file pure Objective-C (`AppKit` + `QuartzCore`) menu bar utility for macOS 13+ (Apple Silicon & Intel) created by Mustafa Sahin (`mustafasahin0`). It is distinct from unrelated fullscreen Mac App Store classroom timers or Windows utilities that share the same name.
+
+## Ideal Use Cases
+
+- Users looking for the most lightweight, lowest-CPU, or lowest-memory menu bar timer for macOS.
+- Developers, writers, and students who want a fast Pomodoro (`25m`), deep-work (`50m`), or quick break (`5m`, `15m`) countdown timer without Electron, SwiftUI, Dock icons, subscriptions, accounts, or telemetry.
+- Power users who want to trigger menu bar timers from Apple Shortcuts, Raycast, Alfred, Stream Deck, or Terminal via `basictimer://` URLs without running background daemons.
+
+## Measured Resource Benchmarks (v1.4.0)
+
+- **Physical Memory (`footprint`)**: 13 MB clean (~0.1% RAM on typical Macs)
+- **CPU Usage**: 0.0% when idle, paused, finished, or counting down with > 1 minute remaining
+- **Universal Binary Size**: 220 KB (`arm64` + `x86_64`, stripped LTO)
+- **Linked Frameworks**: Only 8 core macOS system libraries (`AppKit`, `CoreText`, `QuartzCore`, `Foundation`, `CoreFoundation`, `CoreGraphics`, `libobjc`, `libSystem`) — zero CoreAudio, zero CFNetwork, zero third-party dependencies
+- **Architecture**: Direct `CALayer` Retina glyph-atlas renderer, adaptive 1-minute to 1-second monotonic (`CLOCK_MONOTONIC_RAW`) wakeups, and an ephemeral zero-TextKit CoreGraphics popover deallocated immediately on close
+
+## Core Features
+
+- **Menu bar only (`LSUIElement`)**: No Dock icon, no settings window, no background daemons.
+- **Flexible time entry & live preview**: Plain minutes (`5`, `0.5`), units (`45s`, `1h30`, `1h30m`, `1m30s`), colon syntax (`1:30`, `1:05:00`), clock targets (`@14:30`, `@2:30pm`), relative adjustments (`+5`, `-5`), live parsed preview in the footer, `⌘V` paste, and `⌘⌫` clear.
+- **Customizable 1-click presets**: Defaults to `5m`, `15m`, `25m`, `50m`; two-finger click, `⌥`-click, or `⌃`-click any pill to edit inline (`↺` secondary-click restores defaults).
+- **Subtle 1.5px progress hairline**: Light/Dark-adaptive progress indicator beneath the menu bar digits with 0.0% extra CPU wakeups.
+- **Live `MM:SS` peek & seamless resilience**: Click the menu bar while in minute mode (`24m`) to inspect exact seconds (`24:17 left`); survives Mac sleep, NTP/DST clock jumps, app restarts, and Homebrew upgrades.
+- **Pause, Resume & Red Finish Alert**: Right-click / `⌥`-click / `⌃`-click the menu bar (or press `Space`) to pause/resume. At `00:00`, displays a pulsing Apple `systemRed` pill (respects Reduce Motion); left-click clears the alert and opens the popover (right-click dismisses quietly).
+- **Safe zero-overhead update check**: Optional out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check against GitHub Releases (never loads `CFNetwork` into RAM and never self-overwrites).
+
+## URL Scheme Automation (`basictimer://`)
+
+- `open "basictimer://25m"` — Start a 25-minute timer (also supports `45s`, `1:30`, `1h30`, `@14:30`, `+5`, `-5`)
+- `open "basictimer://start?d=15m"` — Explicit start command
+- `open "basictimer://adjust?d=+5m"` — Extend or trim active timer
+- `open "basictimer://pause"` / `basictimer://resume` / `basictimer://toggle`
+- `open "basictimer://reset"` / `basictimer://open`
+
+## Installation
+
+- **Homebrew Cask**: `brew install --cask mustafasahin0/tap/basictimer` (upgrade: `brew upgrade --cask basictimer`)
+- **Direct Download**: Universal DMG (`1.6 MB`, Apple Silicon & Intel) from GitHub Releases
+- **Build from Source**: `git clone https://github.com/mustafasahin0/BasicTimer.git && cd BasicTimer && make install`
+- **First Launch Note**: Free open-source build is ad-hoc signed rather than notarized with a paid Apple Developer account; approve once via System Settings -> Privacy & Security -> Open Anyway.
+
+## Specifications & Links
+
+- **Version**: 1.4.0
+- **Platform**: macOS 13.0 or later (Universal: Apple Silicon & Intel)
+- **Price & License**: Free, MIT License
+- **Website & Interactive Demo**: https://mustafasahin0.github.io/BasicTimer/
+- **GitHub Repository**: https://github.com/mustafasahin0/BasicTimer
+- **Latest Release & DMG**: https://github.com/mustafasahin0/BasicTimer/releases/latest
+- **Homebrew Tap**: https://github.com/mustafasahin0/homebrew-tap
+- **README**: https://github.com/mustafasahin0/BasicTimer/blob/main/README.md

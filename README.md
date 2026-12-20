@@ -5,8 +5,8 @@
 <h1 align="center">BasicTimer</h1>
 
 <p align="center">
-  An ultra-minimal, near-zero-resource native macOS menubar countdown timer.<br/>
-  Pure Objective-C · 13 MB physical footprint · 0.0% idle CPU · Zero dependencies.
+  A free, open-source, ultra-minimal native macOS menu bar countdown &amp; Pomodoro timer.<br/>
+  Pure Objective-C · 13 MB physical footprint · 0.0% idle CPU · 220 KB Universal Binary · Zero dependencies.
 </p>
 
 <p align="center">
@@ -14,18 +14,20 @@
   &nbsp;·&nbsp;
   <a href="https://mustafasahin0.github.io/BasicTimer/"><strong>Live Website &amp; Interactive Demo</strong></a>
   &nbsp;·&nbsp;
+  <a href="https://mustafasahin0.github.io/BasicTimer/llms.txt"><strong>llms.txt</strong></a>
+  &nbsp;·&nbsp;
   <a href="https://github.com/mustafasahin0/BasicTimer/actions/workflows/ci.yml"><img src="https://github.com/mustafasahin0/BasicTimer/actions/workflows/ci.yml/badge.svg" alt="CI" valign="middle" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/preview.png" width="760" alt="BasicTimer menubar popover, countdown, and red finish alert preview" />
+  <img src="docs/preview.png" width="760" alt="BasicTimer macOS menu bar popover, countdown progress hairline, and red 00:00 finish alert preview" />
 </p>
 
 ---
 
 ## Why BasicTimer?
 
-Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or poll at 1–60 Hz. **BasicTimer** is a single-file native Objective-C app engineered to sit right at the native macOS floor:
+Most macOS menu bar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or poll at 1–60 Hz. **BasicTimer** is a single-file native Objective-C Mac countdown timer engineered to sit right at the native macOS floor—ideal if you want a distraction-free Pomodoro (`25m`), deep-work (`50m`), or quick countdown timer with zero telemetry, zero subscriptions, and near-zero battery impact:
 
 | Metric | BasicTimer | Typical Native / Electron Timer |
 | :--- | :---: | :---: |
@@ -44,7 +46,7 @@ Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or po
 
 ## Features
 
-- **Menubar-only**: Click `00:00`, enter a duration, press **Enter**.
+- **Menu bar only (`LSUIElement`)**: Click `00:00` in your macOS menu bar, enter a duration, press **Enter**. No Dock icon, no settings window, no background daemons.
 - **Flexible time formats, live preview & paste**: `5` (5 min), `0.5` (30 sec), `45s`, `1h30` / `1h30m`, `1m30` / `1m30s`, `1:30`, `1:05:00`, `@14:30` / `@2:30pm` (count down to a clock time), plus `+5` / `-5` to extend or trim a running timer. Shows a live parsed preview in the footer while typing (including today vs tomorrow on `@` targets) and supports `⌘V` paste & `⌘⌫` clear.
 - **Customizable 1-click presets & contextual hover hints**: Defaults to `5m` · `15m` · `25m` · `50m` (Pomodoro & 50/10 deep work). Two-finger click, `⌥`-click, or `⌃`-click any pill to edit its duration inline (`↺` secondary-click restores defaults), with contextual footer hints on hover — saved via macOS `NSUserDefaults` with no settings window.
 - **1.5px menubar progress hairline**: Subtle, Light/Dark-adaptive progress bar tucked beneath the menubar digits that updates only on existing wakeups (`0.0%` extra CPU) and hides when idle or finished.

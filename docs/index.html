@@ -3,12 +3,73 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BasicTimer — Ultra-Minimal macOS Menubar Timer</title>
-  <meta name="description" content="A near-zero-resource native macOS menubar countdown timer. 13 MB physical footprint, 0.0% idle CPU, 220 KB universal binary." />
-  <meta property="og:title" content="BasicTimer — Ultra-Minimal macOS Menubar Timer" />
-  <meta property="og:description" content="13 MB physical footprint · 0.0% idle CPU · 220 KB Universal Binary · Zero dependencies." />
+  <title>BasicTimer — Minimal macOS Menu Bar Countdown Timer (0% CPU, 13 MB RAM)</title>
+  <meta name="description" content="Free, open-source native macOS menu bar countdown and Pomodoro timer built in pure Objective-C. 13 MB physical footprint, 0.0% idle CPU, 220 KB Universal Binary, zero dependencies." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://mustafasahin0.github.io/BasicTimer/" />
+  <link rel="alternate" type="text/plain" href="llms.txt" title="LLM-friendly documentation" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="BasicTimer" />
+  <meta property="og:url" content="https://mustafasahin0.github.io/BasicTimer/" />
+  <meta property="og:title" content="BasicTimer — Minimal macOS Menu Bar Countdown Timer" />
+  <meta property="og:description" content="Free, open-source native macOS menu bar timer · 13 MB physical footprint · 0.0% idle CPU · 220 KB Universal Binary · Zero dependencies." />
   <meta property="og:image" content="https://mustafasahin0.github.io/BasicTimer/preview.png" />
+  <meta property="og:image:width" content="1520" />
+  <meta property="og:image:height" content="632" />
+  <meta property="og:image:alt" content="BasicTimer macOS menu bar popover, countdown progress hairline, and red 00:00 finish alert" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="BasicTimer — Minimal macOS Menu Bar Countdown Timer" />
+  <meta name="twitter:description" content="Free, open-source native macOS menu bar timer · 13 MB RAM · 0.0% idle CPU · 220 KB Universal Binary · Homebrew Cask." />
+  <meta name="twitter:image" content="https://mustafasahin0.github.io/BasicTimer/preview.png" />
+  <meta name="twitter:image:alt" content="BasicTimer macOS menu bar popover, countdown progress hairline, and red 00:00 finish alert" />
   <link rel="icon" type="image/png" href="icon.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "BasicTimer",
+    "alternateName": "BasicTimer for macOS Menu Bar",
+    "description": "Free, MIT open-source, ultra-minimal native macOS menu bar countdown and Pomodoro timer engineered in pure Objective-C for 13 MB physical memory, 0.0% idle CPU, and a 220 KB Universal Binary.",
+    "url": "https://mustafasahin0.github.io/BasicTimer/",
+    "downloadUrl": "https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.4.0-universal.dmg",
+    "codeRepository": "https://github.com/mustafasahin0/BasicTimer",
+    "softwareVersion": "1.4.0",
+    "operatingSystem": "macOS 13.0 or later (Apple Silicon & Intel)",
+    "applicationCategory": "UtilitiesApplication",
+    "applicationSubCategory": "Countdown & Pomodoro Timer",
+    "isAccessibleForFree": true,
+    "license": "https://opensource.org/licenses/MIT",
+    "fileSize": "1.6MB",
+    "image": "https://mustafasahin0.github.io/BasicTimer/icon.png",
+    "screenshot": "https://mustafasahin0.github.io/BasicTimer/preview.png",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "Mustafa Sahin",
+      "url": "https://github.com/mustafasahin0"
+    },
+    "sameAs": [
+      "https://github.com/mustafasahin0/BasicTimer",
+      "https://github.com/mustafasahin0/homebrew-tap"
+    ],
+    "featureList": [
+      "Menu bar only (LSUIElement) with no Dock icon or background daemons",
+      "13 MB physical memory footprint and 0.0% idle and >1m CPU usage",
+      "220 KB Universal Binary (Apple Silicon and Intel) with zero third-party dependencies",
+      "Direct CALayer Retina glyph-atlas renderer and 1.5px progress hairline",
+      "Adaptive 1-minute to 1-second monotonic wakeups resilient to sleep and clock jumps",
+      "Flexible duration and clock-target input (5m, 1h30, @14:30, +5, -5) with live preview",
+      "Customizable 1-click Pomodoro and deep-work presets (5m, 15m, 25m, 50m)",
+      "Pulsing Apple systemRed 00:00 finish alert respecting macOS Reduce Motion",
+      "basictimer:// URL scheme automation for Apple Shortcuts, Raycast, Alfred, and Terminal",
+      "Installable via Homebrew Cask, Universal DMG, or compiled from source"
+    ]
+  }
+  </script>
   <style>
     :root {
       --bg: #0b0c0f;
@@ -439,6 +500,7 @@
       flex-wrap: wrap;
       gap: 12px;
     }
+    footer a:hover { color: var(--text); }
 
     @media (max-width: 640px) {
       .stats { grid-template-columns: repeat(2, 1fr); }
@@ -449,9 +511,9 @@
 </head>
 <body>
   <div class="wrap">
-    <nav>
+    <nav aria-label="Primary navigation">
       <div class="brand">
-        <img src="icon.png" alt="BasicTimer" />
+        <img src="icon.png" alt="BasicTimer" width="28" height="28" />
         <span>BasicTimer</span>
       </div>
       <div class="nav-links">
@@ -461,14 +523,15 @@
       </div>
     </nav>
 
+    <main>
     <header class="hero">
-      <img class="hero-icon" src="icon.png" alt="BasicTimer macOS Icon" />
+      <img class="hero-icon" src="icon.png" alt="BasicTimer macOS Icon" width="96" height="96" />
       <div>
         <span class="pill-tag"><span class="dot"></span> Native Objective-C · macOS 13+ Universal</span>
       </div>
-      <h1>A menubar timer that<br/>uses almost nothing.</h1>
+      <h1>A Mac menu bar timer that<br/>uses almost nothing.</h1>
       <p class="subtitle">
-        Enter a time, watch it count down in your macOS menubar, and get a pulsing red alert at <code>00:00</code>. That's it.
+        Enter a time, watch it count down in your macOS menu bar, and get a pulsing red alert at <code>00:00</code>. Free, open-source, and zero bloat.
       </p>
       <div class="cta-row">
         <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.4.0-universal.dmg">
@@ -541,7 +604,7 @@
 
     <h2 id="features" class="section-title">Screenshots &amp; Design</h2>
     <section style="margin-bottom: 48px;">
-      <img src="preview.png" alt="BasicTimer menubar popover, countdown, and red finish alert screenshots" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--border-strong);display:block;box-shadow:0 20px 50px rgba(0,0,0,0.45);" />
+      <img src="preview.png" width="1520" height="632" alt="BasicTimer macOS menu bar popover, countdown progress hairline, and red 00:00 finish alert screenshots" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--border-strong);display:block;box-shadow:0 20px 50px rgba(0,0,0,0.45);" />
     </section>
 
     <h2 class="section-title">Engineered for Zero Waste</h2>
@@ -575,10 +638,11 @@
       <pre>git clone https://github.com/mustafasahin0/BasicTimer.git
 cd BasicTimer && make install</pre>
     </section>
+    </main>
 
     <footer>
-      <span>BasicTimer · Built in pure Objective-C for macOS</span>
-      <span>MIT License</span>
+      <span>BasicTimer · Free, open-source macOS menu bar timer in pure Objective-C</span>
+      <span>MIT License · <a href="llms.txt">llms.txt</a></span>
     </footer>
   </div>
 

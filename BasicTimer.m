@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -143,6 +144,10 @@ static BOOL fetch_latest_version_sync(char outTag[16]) {
 
 static const char kGlyphChars[] = "0123456789:mh";
 enum { kGlyphCount = 13, kMaxDisplayGlyphs = 6 };
+static const int kMaxTimerSeconds = 99 * 3600 + 59 * 60 + 59; // 359,999s
+static const char kDefaultPlaceholder[] = "5m, 1h30m, +5";
+static const int kPresetCount = 4;
+static const int kDefaultPresetSeconds[4] = { 300, 900, 1500, 3000 };
 
 static int glyph_index_for_char(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -161,7 +166,13 @@ static int parse_time_seconds(const char *raw) {
 
     char buf[64];
     for (size_t i = 0; i < len; i++) {
-        buf[i] = (char)tolower((unsigned char)raw[i]);
+        char c = (char)tolower((unsigned char)raw[i]);
+        // Whitelist strictly valid timer chars (blocks hex 0x, exponents 1e5, nan, inf, signs)
+        if (!((c >= '0' && c <= '9') || c == ':' || c == '.' || c == ' ' || c == '\t' ||
+              c == 'h' || c == 'm' || c == 's')) {
+            return 0;
+        }
+        buf[i] = c;
     }
     buf[len] = '\0';
 
@@ -174,7 +185,8 @@ static int parse_time_seconds(const char *raw) {
             *colon1 = '\0';
             double m = strtod(buf, &end1);
             double s = strtod(colon1 + 1, &end2);
-            if (*end1 != '\0' || *end2 != '\0' || end1 == buf || end2 == colon1 + 1 || m < 0 || s < 0) return 0;
+            if (*end1 != '\0' || *end2 != '\0' || end1 == buf || end2 == colon1 + 1 ||
+                !isfinite(m) || !isfinite(s) || m < 0 || s < 0) return 0;
             total = m * 60.0 + s;
         } else {
             if (strchr(colon2 + 1, ':')) return 0;
@@ -185,6 +197,7 @@ static int parse_time_seconds(const char *raw) {
             double s = strtod(colon2 + 1, &end3);
             if (*end1 != '\0' || *end2 != '\0' || *end3 != '\0' ||
                 end1 == buf || end2 == colon1 + 1 || end3 == colon2 + 1 ||
+                !isfinite(h) || !isfinite(m) || !isfinite(s) ||
                 h < 0 || m < 0 || s < 0) return 0;
             total = h * 3600.0 + m * 60.0 + s;
         }
@@ -193,7 +206,7 @@ static int parse_time_seconds(const char *raw) {
         char *plainEnd = NULL;
         double plainVal = strtod(buf, &plainEnd);
         if (plainEnd != buf && *plainEnd == '\0') {
-            if (plainVal <= 0.0) return 0;
+            if (!isfinite(plainVal) || plainVal <= 0.0) return 0;
             total = plainVal * 60.0;
         } else {
             // Single or compound unit tokens ("45s", "1h30m", "1m 30s", "2h15m30s")
@@ -204,7 +217,7 @@ static int parse_time_seconds(const char *raw) {
                 if (*p == '\0') break;
                 char *end = NULL;
                 double v = strtod(p, &end);
-                if (end == p || v < 0.0) return 0;
+                if (end == p || !isfinite(v) || v < 0.0) return 0;
                 char unit = *end;
                 double mult = 0.0;
                 unsigned bit = 0;
@@ -217,12 +230,75 @@ static int parse_time_seconds(const char *raw) {
                 total += v * mult;
                 p = end + 1;
             }
-            if (seenMask == 0 || total <= 0.0) return 0;
+            if (seenMask == 0 || !isfinite(total) || total <= 0.0) return 0;
         }
     }
 
-    int rounded = (int)llround(total);
-    return rounded > 0 ? rounded : 0;
+    if (!isfinite(total) || total <= 0.0 || total > (double)kMaxTimerSeconds + 0.49) return 0;
+    long long rounded = llround(total);
+    if (rounded < 1 || rounded > kMaxTimerSeconds) return 0;
+    return (int)rounded;
+}
+
+static void format_preset_label(int sec, char out[8]) {
+    if (sec <= 0) {
+        strlcpy(out, "0s", 8);
+        return;
+    }
+    if (sec < 60) {
+        snprintf(out, 8, "%ds", sec);
+        return;
+    }
+    if (sec % 3600 == 0) {
+        int h = sec / 3600;
+        if (h > 99) h = 99;
+        snprintf(out, 8, "%dh", h);
+        return;
+    }
+    if (sec < 3600) {
+        if (sec % 60 == 0) {
+            snprintf(out, 8, "%dm", sec / 60);
+        } else {
+            snprintf(out, 8, "%d:%02d", sec / 60, sec % 60);
+        }
+        return;
+    }
+    int h = sec / 3600;
+    int m = (sec % 3600 + 30) / 60;
+    if (m == 60) { h++; m = 0; }
+    if (h > 99) h = 99;
+    if (m == 0 || h >= 10) {
+        snprintf(out, 8, "%dh", h);
+    } else {
+        snprintf(out, 8, "%dh%02dm", h, m);
+    }
+}
+
+static BOOL parse_presets_csv(const char *csv, int outSec[4]) {
+    for (int i = 0; i < kPresetCount; i++) outSec[i] = kDefaultPresetSeconds[i];
+    if (!csv || !csv[0]) return NO;
+
+    int parsed[4] = {0, 0, 0, 0};
+    const char *p = csv;
+    for (int i = 0; i < kPresetCount; i++) {
+        if (*p < '0' || *p > '9') return NO;
+        char *end = NULL;
+        long v = strtol(p, &end, 10);
+        if (end == p || v < 1 || v > kMaxTimerSeconds) return NO;
+        parsed[i] = (int)v;
+        if (i < kPresetCount - 1) {
+            if (*end != ',') return NO;
+            p = end + 1;
+        } else {
+            if (*end != '\0') return NO;
+        }
+    }
+    for (int i = 0; i < kPresetCount; i++) outSec[i] = parsed[i];
+    return YES;
+}
+
+static void format_presets_csv(const int sec[4], char out[64]) {
+    snprintf(out, 64, "%d,%d,%d,%d", sec[0], sec[1], sec[2], sec[3]);
 }
 
 static CGFloat status_width_for_text(const char *text, int len) {
@@ -278,6 +354,7 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
 
 @interface TimerDisplayView : NSView
 - (void)setDisplayText:(const char *)text length:(int)len isRed:(BOOL)isRed;
+- (void)setProgress:(CGFloat)progress;
 - (void)setPausedDimmed:(BOOL)paused;
 @end
 
@@ -285,11 +362,14 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
     CGImageRef _normalAtlas;
     CGImageRef _redAtlas;
     CALayer *_badgeLayer;
+    CALayer *_progressTrackLayer;
+    CALayer *_progressFillLayer;
     CALayer *_slots[kMaxDisplayGlyphs];
     CGFloat _advances[kGlyphCount];
     CGFloat _cellW;
     CGFloat _cellH;
     CGFloat _scale;
+    CGFloat _progress;
     int8_t _curGlyphs[kMaxDisplayGlyphs];
     int _curLen;
     BOOL _curRed;
@@ -303,6 +383,7 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
         _cellW = 12.5;
         _cellH = 22.0;
         _scale = 2.0;
+        _progress = -1.0;
         _curLen = 0;
         _curRed = NO;
         _lastDark = NO;
@@ -311,6 +392,16 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
         _badgeLayer.cornerRadius = 5.0;
         _badgeLayer.hidden = YES;
         [self.layer addSublayer:_badgeLayer];
+
+        _progressTrackLayer = [CALayer layer];
+        _progressTrackLayer.cornerRadius = 0.75;
+        _progressTrackLayer.hidden = YES;
+        [self.layer addSublayer:_progressTrackLayer];
+
+        _progressFillLayer = [CALayer layer];
+        _progressFillLayer.cornerRadius = 0.75;
+        _progressFillLayer.hidden = YES;
+        [self.layer addSublayer:_progressFillLayer];
 
         for (int i = 0; i < kMaxDisplayGlyphs; i++) {
             _curGlyphs[i] = -1;
@@ -446,6 +537,18 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
     [CATransaction setDisableActions:YES];
     _badgeLayer.backgroundColor = badgeRedCG;
     CGColorRelease(badgeRedCG);
+    CGColorRef trackCG = CGColorCreateSRGB(isDark ? 1.0 : 0.0,
+                                           isDark ? 1.0 : 0.0,
+                                           isDark ? 1.0 : 0.0,
+                                           isDark ? 0.16 : 0.11);
+    CGColorRef fillCG  = CGColorCreateSRGB(isDark ? 1.0 : 0.0,
+                                           isDark ? 1.0 : 0.0,
+                                           isDark ? 1.0 : 0.0,
+                                           isDark ? 0.74 : 0.64);
+    _progressTrackLayer.backgroundColor = trackCG;
+    _progressFillLayer.backgroundColor = fillCG;
+    CGColorRelease(trackCG);
+    CGColorRelease(fillCG);
     id activeContents = (__bridge id)(_curRed ? _redAtlas : _normalAtlas);
     for (int i = 0; i < kMaxDisplayGlyphs; i++) {
         _slots[i].contents = activeContents;
@@ -455,11 +558,45 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
     [CATransaction commit];
 }
 
+- (void)layoutProgressLayers {
+    CGFloat bw = self.bounds.size.width;
+    CGFloat bh = self.bounds.size.height;
+    CGFloat barH = 1.5;
+    CGFloat barY = floor((bh - _cellH) * 0.5) + 1.5;
+    if (barY < 1.0) barY = 1.0;
+    CGFloat trackX = 4.0;
+    CGFloat trackW = MAX(0.0, bw - 8.0);
+    _progressTrackLayer.frame = CGRectMake(trackX, barY, trackW, barH);
+    CGFloat p = (_progress > 0.0) ? MIN(1.0, _progress) : 0.0;
+    CGFloat fillW = (p > 0.0 && trackW > 0.0) ? MAX(1.5, round(trackW * p * _scale) / _scale) : 0.0;
+    if (fillW > trackW) fillW = trackW;
+    _progressFillLayer.frame = CGRectMake(trackX, barY, fillW, barH);
+}
+
+- (void)setProgress:(CGFloat)progress {
+    CGFloat next = (progress < 0.0) ? -1.0 : MIN(1.0, progress);
+    BOOL nextHidden = (next < 0.0);
+    if (nextHidden == _progressTrackLayer.hidden &&
+        (nextHidden || fabs(next - _progress) < 0.002)) {
+        return;
+    }
+    _progress = next;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _progressTrackLayer.hidden = nextHidden;
+    _progressFillLayer.hidden = nextHidden;
+    if (!nextHidden) {
+        [self layoutProgressLayers];
+    }
+    [CATransaction commit];
+}
+
 - (void)relayoutSlots {
     CGFloat bw = self.bounds.size.width;
     CGFloat bh = self.bounds.size.height;
     CGFloat pillH = 18.0;
     _badgeLayer.frame = CGRectMake(2.0, floor((bh - pillH) * 0.5), MAX(0.0, bw - 4.0), pillH);
+    [self layoutProgressLayers];
 
     if (_curLen <= 0) return;
     CGFloat totalW = 0.0;
@@ -512,15 +649,17 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
         }
         _curRed = isRed;
         if (isRed) {
-            CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            pulse.fromValue = @1.0;
-            pulse.toValue = @0.30;
-            pulse.duration = 0.45;
-            pulse.autoreverses = YES;
-            pulse.repeatCount = 5;
-            pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-            pulse.removedOnCompletion = YES;
-            [self.layer addAnimation:pulse forKey:@"finishedPulse"];
+            if (![NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion) {
+                CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+                pulse.fromValue = @1.0;
+                pulse.toValue = @0.30;
+                pulse.duration = 0.45;
+                pulse.autoreverses = YES;
+                pulse.repeatCount = 5;
+                pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                pulse.removedOnCompletion = YES;
+                [self.layer addAnimation:pulse forKey:@"finishedPulse"];
+            }
         } else {
             [self.layer removeAnimationForKey:@"finishedPulse"];
         }
@@ -574,6 +713,8 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
 @protocol InputViewDelegate <NSObject>
 - (void)inputViewDidSubmitText:(const char *)text;
 - (void)inputViewDidSubmitSeconds:(int)seconds;
+- (void)inputViewDidSavePresetAtIndex:(int)index seconds:(int)seconds;
+- (void)inputViewDidResetPresets;
 - (void)inputViewDidTogglePause;
 - (void)inputViewDidRequestReset;
 - (void)inputViewDidRequestQuit;
@@ -609,10 +750,15 @@ typedef NS_ENUM(int, UpdateCheckState) {
 - (void)configurePlaceholder:(const char *)placeholder
                        state:(TimerVisualState)state
                    canReplay:(BOOL)canReplay
+               presetSeconds:(const int *)presetSeconds
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
                latestVersion:(const char *)latestVersion;
 - (void)updatePlaceholder:(const char *)placeholder;
+- (void)updateTimerState:(TimerVisualState)state
+             placeholder:(const char *)placeholder
+               canReplay:(BOOL)canReplay;
+- (void)updatePresets:(const int *)presetSeconds flashIndex:(int)flashIndex;
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion;
 - (void)flashError;
 @end
@@ -622,8 +768,12 @@ typedef NS_ENUM(int, UpdateCheckState) {
     char _placeholder[32];
     char _currentVersion[16];
     char _latestVersion[16];
+    int _presetSeconds[4];
+    char _presetLabels[4][8];
     int _len;
     int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 4 = update footer, 10..13 = preset 0..3
+    int _editingPresetIndex; // -1 = normal timer input, 0..3 = editing that preset pill
+    int _savedPresetFlash; // -1 = none, 0..3 = saved pill, -2 = all pills reset
     TimerVisualState _timerState;
     UpdateCheckState _updateState;
     BOOL _canReplay;
@@ -637,27 +787,35 @@ static const NSRect kResetRect  = {{174.0, 57.0}, {24.0, 26.0}};
 static const NSRect kQuitRect   = {{201.0, 57.0}, {24.0, 26.0}};
 static const NSRect kUpdateRect = {{112.0, 4.0}, {114.0, 18.0}};
 
-static const int kPresetCount = 4;
-static const char *kPresetLabels[4] = { "5m", "15m", "25m", "50m" };
-static const int kPresetSeconds[4]  = { 300, 900, 1500, 3000 };
-
 static NSRect preset_rect_at(int i) {
     return NSMakeRect(7.0 + (CGFloat)i * 56.0, 26.0, 50.0, 23.0);
+}
+
+- (void)applyPresets:(const int *)presetSeconds {
+    for (int i = 0; i < kPresetCount; i++) {
+        int s = (presetSeconds && presetSeconds[i] > 0) ? presetSeconds[i] : kDefaultPresetSeconds[i];
+        _presetSeconds[i] = s;
+        format_preset_label(s, _presetLabels[i]);
+    }
 }
 
 - (void)configurePlaceholder:(const char *)placeholder
                        state:(TimerVisualState)state
                    canReplay:(BOOL)canReplay
+               presetSeconds:(const int *)presetSeconds
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
                latestVersion:(const char *)latestVersion {
     if (placeholder && placeholder[0] != '\0') {
         strlcpy(_placeholder, placeholder, sizeof(_placeholder));
     } else {
-        strlcpy(_placeholder, "5m, 1h30m, +5", sizeof(_placeholder));
+        strlcpy(_placeholder, kDefaultPlaceholder, sizeof(_placeholder));
     }
-    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.1.0", sizeof(_currentVersion));
+    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.2.0", sizeof(_currentVersion));
     strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
+    [self applyPresets:presetSeconds];
+    _editingPresetIndex = -1;
+    _savedPresetFlash = -1;
     _timerState = state;
     _updateState = updateState;
     _canReplay = canReplay;
@@ -672,6 +830,35 @@ static NSRect preset_rect_at(int i) {
     }
 }
 
+- (void)updateTimerState:(TimerVisualState)state
+             placeholder:(const char *)placeholder
+               canReplay:(BOOL)canReplay {
+    _timerState = state;
+    _canReplay = canReplay;
+    if (placeholder && placeholder[0] != '\0') {
+        strlcpy(_placeholder, placeholder, sizeof(_placeholder));
+    } else {
+        strlcpy(_placeholder, kDefaultPlaceholder, sizeof(_placeholder));
+    }
+    [self setNeedsDisplay:YES];
+}
+
+- (void)updatePresets:(const int *)presetSeconds flashIndex:(int)flashIndex {
+    [self applyPresets:presetSeconds];
+    _savedPresetFlash = flashIndex;
+    [self setNeedsDisplay:YES];
+    if (flashIndex != -1) {
+        __weak InputView *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{
+            InputView *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf->_savedPresetFlash = -1;
+            [strongSelf setNeedsDisplay:YES];
+        });
+    }
+}
+
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion {
     _updateState = updateState;
     strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
@@ -679,6 +866,7 @@ static NSRect preset_rect_at(int i) {
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)isOpaque { return NO; }
 
 - (void)updateTrackingAreas {
@@ -856,7 +1044,14 @@ static NSRect preset_rect_at(int i) {
     CGFloat caretX = textX - 1.0;
 
     if (_len == 0) {
-        const char *ph = (_placeholder[0] != '\0') ? _placeholder : "5m, 1:30, +5";
+        char editPh[32];
+        const char *ph;
+        if (_editingPresetIndex >= 0 && _editingPresetIndex < kPresetCount) {
+            snprintf(editPh, sizeof(editPh), "Edit %s...", _presetLabels[_editingPresetIndex]);
+            ph = editPh;
+        } else {
+            ph = (_placeholder[0] != '\0') ? _placeholder : kDefaultPlaceholder;
+        }
         [self drawText:ph atPoint:NSMakePoint(textX + 2.0, textY) font:ctPh color:muted outWidth:NULL];
     } else {
         CGFloat textW = 0.0;
@@ -927,25 +1122,37 @@ static NSRect preset_rect_at(int i) {
     for (int i = 0; i < kPresetCount; i++) {
         NSRect pr = preset_rect_at(i);
         BOOL hovered = (_hoveredHit == 10 + i);
+        BOOL editing = (_editingPresetIndex == i);
+        BOOL flashed = (_savedPresetFlash == i || _savedPresetFlash == -2);
+        BOOL accented = (editing || flashed);
         CGPathRef pill = CGPathCreateWithRoundedRect(NSInsetRect(pr, 0.5, 0.5), 6.5, 6.5, NULL);
 
-        CGContextSetRGBFillColor(ctx,
-                                 isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
-                                 hovered ? (isDark ? 0.15 : 0.10) : (isDark ? 0.06 : 0.04));
+        if (accented) {
+            CGContextSetRGBFillColor(ctx, 0.04, 0.52, 1.0, isDark ? 0.24 : 0.14);
+        } else {
+            CGContextSetRGBFillColor(ctx,
+                                     isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                     hovered ? (isDark ? 0.15 : 0.10) : (isDark ? 0.06 : 0.04));
+        }
         CGContextAddPath(ctx, pill);
         CGContextFillPath(ctx);
 
-        CGContextSetRGBStrokeColor(ctx,
-                                   isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
-                                   hovered ? (isDark ? 0.22 : 0.16) : (isDark ? 0.09 : 0.08));
-        CGContextSetLineWidth(ctx, 1.0);
+        if (accented) {
+            CGContextSetRGBStrokeColor(ctx, 0.04, 0.52, 1.0, 0.85);
+            CGContextSetLineWidth(ctx, 1.25);
+        } else {
+            CGContextSetRGBStrokeColor(ctx,
+                                       isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                       hovered ? (isDark ? 0.22 : 0.16) : (isDark ? 0.09 : 0.08));
+            CGContextSetLineWidth(ctx, 1.0);
+        }
         CGContextAddPath(ctx, pill);
         CGContextStrokePath(ctx);
         CGPathRelease(pill);
 
-        CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, kPresetLabels[i], kCFStringEncodingASCII);
+        CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, _presetLabels[i], kCFStringEncodingASCII);
         const void *keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
-        const void *vals[2] = { ctPreset, hovered ? iconHover : presetFg };
+        const void *vals[2] = { ctPreset, accented ? accent : (hovered ? iconHover : presetFg) };
         CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
                                                    &kCFTypeDictionaryKeyCallBacks,
                                                    &kCFTypeDictionaryValueCallBacks);
@@ -1070,10 +1277,33 @@ static NSRect preset_rect_at(int i) {
     NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
 
     if (code == 53) { // Esc
+        if (_editingPresetIndex >= 0) {
+            _editingPresetIndex = -1;
+            _len = 0;
+            _buf[0] = '\0';
+            _errorFlash = NO;
+            [self setNeedsDisplay:YES];
+            return;
+        }
         [self.delegate inputViewDidCancel];
         return;
     }
     if (code == 36 || code == 76) { // Return / Keypad Enter
+        if (_editingPresetIndex >= 0) {
+            int sec = parse_time_seconds(_buf);
+            if (sec <= 0) {
+                NSBeep();
+                [self flashError];
+                return;
+            }
+            int idx = _editingPresetIndex;
+            _editingPresetIndex = -1;
+            _len = 0;
+            _buf[0] = '\0';
+            _errorFlash = NO;
+            [self.delegate inputViewDidSavePresetAtIndex:idx seconds:sec];
+            return;
+        }
         [self.delegate inputViewDidSubmitText:_buf];
         return;
     }
@@ -1097,7 +1327,7 @@ static NSRect preset_rect_at(int i) {
         return;
     }
 
-    if (_len == 0) {
+    if (_len == 0 && _editingPresetIndex < 0) {
         if (ch == ' ') { [self.delegate inputViewDidTogglePause]; return; }
         if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
         if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
@@ -1120,8 +1350,50 @@ static NSRect preset_rect_at(int i) {
     }
 }
 
+- (void)handleSecondaryClickAtPoint:(NSPoint)p {
+    int hit = [self hitTestPoint:p];
+    if (hit == 2) {
+        _editingPresetIndex = -1;
+        _len = 0;
+        _buf[0] = '\0';
+        _errorFlash = NO;
+        [self.delegate inputViewDidResetPresets];
+        return;
+    }
+    if (hit >= 10 && hit < 10 + kPresetCount) {
+        int idx = hit - 10;
+        if (_len == 0) {
+            // Toggle inline edit mode for this pill
+            _editingPresetIndex = (_editingPresetIndex == idx) ? -1 : idx;
+            _errorFlash = NO;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        int sec = parse_time_seconds(_buf);
+        if (sec <= 0) {
+            NSBeep();
+            [self flashError];
+            return;
+        }
+        _editingPresetIndex = -1;
+        _len = 0;
+        _buf[0] = '\0';
+        _errorFlash = NO;
+        [self.delegate inputViewDidSavePresetAtIndex:idx seconds:sec];
+    }
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    [self handleSecondaryClickAtPoint:p];
+}
+
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (event.modifierFlags & (NSEventModifierFlagOption | NSEventModifierFlagControl)) {
+        [self handleSecondaryClickAtPoint:p];
+        return;
+    }
     int hit = [self hitTestPoint:p];
     if (hit == 1) {
         [self.delegate inputViewDidTogglePause];
@@ -1132,7 +1404,8 @@ static NSRect preset_rect_at(int i) {
     } else if (hit == 4) {
         [self.delegate inputViewDidRequestUpdateAction];
     } else if (hit >= 10 && hit < 10 + kPresetCount) {
-        [self.delegate inputViewDidSubmitSeconds:kPresetSeconds[hit - 10]];
+        _editingPresetIndex = -1;
+        [self.delegate inputViewDidSubmitSeconds:_presetSeconds[hit - 10]];
     }
 }
 
@@ -1151,11 +1424,15 @@ static NSRect preset_rect_at(int i) {
     KeyPanel *_panel;
     id _globalClickMonitor;
     BOOL _panelBecameKey;
+    double _lastAutoCloseMonotonic;
+    NSPoint _lastAutoCloseMouse;
     dispatch_source_t _timer;
     dispatch_source_t _popoverTimer;
     double _endMonotonic;
+    double _totalDurationSeconds;
     double _pausedRemaining;
     int _lastDurationSeconds;
+    int _presetSeconds[4];
     TimerVisualState _state;
     char _currentVersion[16];
     char _latestVersion[16];
@@ -1167,10 +1444,15 @@ static NSRect preset_rect_at(int i) {
     if (ver.length > 0 && ver.length < 14) {
         snprintf(_currentVersion, sizeof(_currentVersion), "v%s", [ver UTF8String]);
     } else {
-        strlcpy(_currentVersion, "v1.1.0", sizeof(_currentVersion));
+        strlcpy(_currentVersion, "v1.2.0", sizeof(_currentVersion));
     }
     _latestVersion[0] = '\0';
     _updateState = UpdateCheckStateIdle;
+    _lastAutoCloseMonotonic = 0.0;
+    _lastAutoCloseMouse = NSZeroPoint;
+
+    NSString *savedPresets = [[NSUserDefaults standardUserDefaults] stringForKey:@"PresetSeconds"];
+    parse_presets_csv(savedPresets ? [savedPresets UTF8String] : NULL, _presetSeconds);
 
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:48.0];
     NSStatusBarButton *btn = _statusItem.button;
@@ -1276,10 +1558,13 @@ static NSRect preset_rect_at(int i) {
                           ev.type == NSEventTypeRightMouseUp ||
                           (ev.modifierFlags & NSEventModifierFlagOption));
     if (isQuick) {
-        [self closeInputPanel];
         if (_state == TimerVisualStateRunning || _state == TimerVisualStatePaused) {
+            _lastAutoCloseMonotonic = 0.0;
+            [self closeInputPanel];
             [self togglePauseResume];
         } else if (_state == TimerVisualStateFinished) {
+            _lastAutoCloseMonotonic = 0.0;
+            [self closeInputPanel];
             [self resetToIdle];
         } else {
             [self toggleInputPanel:sender];
@@ -1289,10 +1574,28 @@ static NSRect preset_rect_at(int i) {
     [self toggleInputPanel:sender];
 }
 
+- (void)autoCloseInputPanel {
+    if (!_panel) return;
+    _lastAutoCloseMonotonic = monotonic_now_seconds();
+    _lastAutoCloseMouse = [NSEvent mouseLocation];
+    [self closeInputPanel];
+}
+
 - (void)toggleInputPanel:(id)sender {
     if (_panel) {
+        _lastAutoCloseMonotonic = 0.0;
         [self closeInputPanel];
         return;
+    }
+    if (_lastAutoCloseMonotonic > 0.0) {
+        double dt = monotonic_now_seconds() - _lastAutoCloseMonotonic;
+        NSPoint mouse = [NSEvent mouseLocation];
+        _lastAutoCloseMonotonic = 0.0;
+        if (dt < 0.30 &&
+            fabs(mouse.x - _lastAutoCloseMouse.x) <= 16.0 &&
+            fabs(mouse.y - _lastAutoCloseMouse.y) <= 16.0) {
+            return; // Same menubar click just dismissed the popover
+        }
     }
 
     NSStatusBarButton *btn = _statusItem.button;
@@ -1341,10 +1644,12 @@ static NSRect preset_rect_at(int i) {
 
     char peek[32] = "";
     if (_state == TimerVisualStateRunning) {
-        int remSec = (int)ceil(MAX(0.0, _endMonotonic - monotonic_now_seconds()));
+        int remSec = (int)ceil(MAX(0.0, _endMonotonic - monotonic_now_seconds()) - 0.05);
+        if (remSec < 0) remSec = 0;
         format_exact_peek(remSec, "left", peek);
     } else if (_state == TimerVisualStatePaused) {
-        int remSec = (int)ceil(MAX(0.0, _pausedRemaining));
+        int remSec = (int)ceil(MAX(0.0, _pausedRemaining) - 0.05);
+        if (remSec < 0) remSec = 0;
         format_exact_peek(remSec, "paused", peek);
     }
 
@@ -1357,6 +1662,7 @@ static NSRect preset_rect_at(int i) {
     [iv configurePlaceholder:peek
                        state:_state
                    canReplay:(_lastDurationSeconds > 0)
+               presetSeconds:_presetSeconds
               currentVersion:_currentVersion
                  updateState:_updateState
                latestVersion:_latestVersion];
@@ -1377,20 +1683,24 @@ static NSRect preset_rect_at(int i) {
     __weak AppDelegate *weakSelf = self;
     _globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
                                                                  handler:^(NSEvent *e) {
-        [weakSelf closeInputPanel];
+        [weakSelf autoCloseInputPanel];
     }];
 
     // Live 1s exact MM:SS peek ONLY while the popover is open and timer is running
     if (_state == TimerVisualStateRunning) {
+        double remNow = MAX(0.0, _endMonotonic - monotonic_now_seconds());
+        double firstDelay = remNow - floor(remNow);
+        if (firstDelay < 0.05) firstDelay += 1.0;
         dispatch_source_t pt = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(pt,
-                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(firstDelay * (double)NSEC_PER_SEC)),
                                   (uint64_t)(1 * NSEC_PER_SEC),
-                                  (uint64_t)(100 * NSEC_PER_MSEC));
+                                  (uint64_t)(50 * NSEC_PER_MSEC));
         dispatch_source_set_event_handler(pt, ^{
             AppDelegate *s = weakSelf;
             if (!s || !s->_panel || s->_state != TimerVisualStateRunning) return;
-            int remSec = (int)ceil(MAX(0.0, s->_endMonotonic - monotonic_now_seconds()));
+            int remSec = (int)ceil(MAX(0.0, s->_endMonotonic - monotonic_now_seconds()) - 0.05);
+            if (remSec < 0) remSec = 0;
             char livePeek[32];
             format_exact_peek(remSec, "left", livePeek);
             if ([s->_panel.contentView isKindOfClass:[InputView class]]) {
@@ -1418,7 +1728,8 @@ static NSRect preset_rect_at(int i) {
     p.delegate = nil;
     [p orderOut:nil];
     p.contentView = nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
         malloc_zone_pressure_relief(NULL, 0);
     });
 }
@@ -1429,7 +1740,7 @@ static NSRect preset_rect_at(int i) {
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     if (_panelBecameKey) {
-        [self closeInputPanel];
+        [self autoCloseInputPanel];
     }
 }
 
@@ -1437,7 +1748,8 @@ static NSRect preset_rect_at(int i) {
     if (text && (text[0] == '+' || text[0] == '-')) {
         int sign = (text[0] == '-') ? -1 : 1;
         int deltaSec = parse_time_seconds(text + 1);
-        if (deltaSec <= 0) {
+        if (deltaSec <= 0 ||
+            (sign < 0 && _state != TimerVisualStateRunning && _state != TimerVisualStatePaused)) {
             NSBeep();
             if ([_panel.contentView isKindOfClass:[InputView class]]) {
                 [(InputView *)_panel.contentView flashError];
@@ -1464,6 +1776,25 @@ static NSRect preset_rect_at(int i) {
 - (void)inputViewDidSubmitSeconds:(int)seconds {
     [self closeInputPanel];
     [self startTimerWithSeconds:seconds];
+}
+
+- (void)inputViewDidSavePresetAtIndex:(int)index seconds:(int)seconds {
+    if (index < 0 || index >= kPresetCount || seconds < 1 || seconds > kMaxTimerSeconds) return;
+    _presetSeconds[index] = seconds;
+    char csv[64];
+    format_presets_csv(_presetSeconds, csv);
+    [[NSUserDefaults standardUserDefaults] setObject:[NSString stringWithUTF8String:csv] forKey:@"PresetSeconds"];
+    if ([_panel.contentView isKindOfClass:[InputView class]]) {
+        [(InputView *)_panel.contentView updatePresets:_presetSeconds flashIndex:index];
+    }
+}
+
+- (void)inputViewDidResetPresets {
+    for (int i = 0; i < kPresetCount; i++) _presetSeconds[i] = kDefaultPresetSeconds[i];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"PresetSeconds"];
+    if ([_panel.contentView isKindOfClass:[InputView class]]) {
+        [(InputView *)_panel.contentView updatePresets:_presetSeconds flashIndex:-2];
+    }
 }
 
 - (void)inputViewDidTogglePause {
@@ -1502,7 +1833,9 @@ static NSRect preset_rect_at(int i) {
     [self stopTimer];
     _state = TimerVisualStateIdle;
     _pausedRemaining = 0;
+    _totalDurationSeconds = 0;
     [_displayView setPausedDimmed:NO];
+    [_displayView setProgress:-1.0];
     if (_statusItem.length != 48.0) _statusItem.length = 48.0;
     [_displayView setDisplayText:"00:00" length:5 isRed:NO];
     [self updateAccessibilityWithText:"00:00"];
@@ -1535,35 +1868,47 @@ static NSRect preset_rect_at(int i) {
 
 - (void)adjustTimerBySeconds:(int)deltaSec {
     if (_state == TimerVisualStateRunning) {
-        _endMonotonic += (double)deltaSec;
+        double now = monotonic_now_seconds();
+        double newRem = (_endMonotonic - now) + (double)deltaSec;
+        if (newRem > (double)kMaxTimerSeconds) newRem = (double)kMaxTimerSeconds;
+        if (newRem > _totalDurationSeconds) _totalDurationSeconds = newRem;
+        _endMonotonic = now + newRem;
         [self updateAndSchedule];
     } else if (_state == TimerVisualStatePaused) {
         _pausedRemaining += (double)deltaSec;
+        if (_pausedRemaining > (double)kMaxTimerSeconds) _pausedRemaining = (double)kMaxTimerSeconds;
         if (_pausedRemaining <= 0.05) {
             [self stopTimer];
             _state = TimerVisualStateFinished;
             _pausedRemaining = 0;
+            _totalDurationSeconds = 0;
             [_displayView setPausedDimmed:NO];
+            [_displayView setProgress:-1.0];
             if (_statusItem.length != 48.0) _statusItem.length = 48.0;
             [_displayView setDisplayText:"00:00" length:5 isRed:YES];
             [self updateAccessibilityWithText:"00:00"];
             return;
         }
+        if (_pausedRemaining > _totalDurationSeconds) _totalDurationSeconds = _pausedRemaining;
         int remSec = (int)ceil(_pausedRemaining - 0.05);
         char text[8];
         int len = format_adaptive_time(remSec, text);
         CGFloat targetWidth = status_width_for_text(text, len);
         if (_statusItem.length != targetWidth) _statusItem.length = targetWidth;
         [_displayView setDisplayText:text length:len isRed:NO];
+        [_displayView setProgress:(_totalDurationSeconds > 0.0 ? (CGFloat)(_pausedRemaining / _totalDurationSeconds) : -1.0)];
         [self updateAccessibilityWithText:text];
     } else if (deltaSec > 0) {
-        [self startTimerWithSeconds:deltaSec];
+        int clamped = deltaSec > kMaxTimerSeconds ? kMaxTimerSeconds : deltaSec;
+        [self startTimerWithSeconds:clamped];
     }
 }
 
 - (void)startTimerWithSeconds:(int)seconds {
     [self stopTimer];
+    if (seconds > kMaxTimerSeconds) seconds = kMaxTimerSeconds;
     _lastDurationSeconds = seconds;
+    _totalDurationSeconds = (double)seconds;
     _pausedRemaining = 0;
     _endMonotonic = monotonic_now_seconds() + (double)seconds;
     _state = TimerVisualStateRunning;
@@ -1585,11 +1930,22 @@ static NSRect preset_rect_at(int i) {
     double rem = _endMonotonic - now;
     if (rem <= 0.05) {
         [self stopTimer];
+        if (_popoverTimer) {
+            dispatch_source_cancel(_popoverTimer);
+            _popoverTimer = nil;
+        }
         _state = TimerVisualStateFinished;
+        _totalDurationSeconds = 0;
         [_displayView setPausedDimmed:NO];
+        [_displayView setProgress:-1.0];
         if (_statusItem.length != 48.0) _statusItem.length = 48.0;
         [_displayView setDisplayText:"00:00" length:5 isRed:YES];
         [self updateAccessibilityWithText:"00:00"];
+        if ([_panel.contentView isKindOfClass:[InputView class]]) {
+            [(InputView *)_panel.contentView updateTimerState:TimerVisualStateFinished
+                                                  placeholder:"Finished"
+                                                    canReplay:(_lastDurationSeconds > 0)];
+        }
         return;
     }
 
@@ -1602,6 +1958,8 @@ static NSRect preset_rect_at(int i) {
         _statusItem.length = targetWidth;
     }
     [_displayView setDisplayText:text length:len isRed:NO];
+    CGFloat progress = (_totalDurationSeconds > 0.0) ? (CGFloat)(rem / _totalDurationSeconds) : -1.0;
+    [_displayView setProgress:progress];
     [self updateAccessibilityWithText:text];
 
     double nextBoundarySec;
@@ -1635,7 +1993,17 @@ static NSRect preset_rect_at(int i) {
 
 @end
 
+#ifndef BASICTIMER_TEST_HARNESS
 int main(int argc, const char *argv[]) {
+    // Zero-overhead POSIX single-instance lock (kernel releases automatically on exit/crash)
+    char lockPath[64];
+    snprintf(lockPath, sizeof(lockPath), "/tmp/basictimer-%u.lock", (unsigned)getuid());
+    int lockFd = open(lockPath, O_CREAT | O_RDWR, 0600);
+    if (lockFd >= 0 && flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
+        close(lockFd);
+        return 0;
+    }
+
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         AppDelegate *delegate = [[AppDelegate alloc] init];
@@ -1643,5 +2011,7 @@ int main(int argc, const char *argv[]) {
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [app run];
     }
+    if (lockFd >= 0) close(lockFd);
     return 0;
 }
+#endif

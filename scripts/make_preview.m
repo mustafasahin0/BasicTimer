@@ -51,7 +51,7 @@ static void draw_rounded_card(CGContextRef ctx, CGRect r, CGFloat rad) {
     CGPathRelease(p);
 }
 
-static void draw_menubar(CGContextRef ctx, CGRect card, const char *timerText, BOOL isRedPill, BOOL isDimmed, CGFloat *outTimerCenterX) {
+static void draw_menubar(CGContextRef ctx, CGRect card, const char *timerText, BOOL isRedPill, BOOL isDimmed, CGFloat progress, CGFloat *outTimerCenterX) {
     CGFloat barH = 28.0;
     CGRect bar = CGRectMake(card.origin.x, CGRectGetMaxY(card) - barH, card.size.width, barH);
 
@@ -120,6 +120,23 @@ static void draw_menubar(CGContextRef ctx, CGRect card, const char *timerText, B
         draw_str(ctx, timerText, pillX + floor((pillW - tw) * 0.5), textY, barSemi, white100, NULL);
     } else {
         draw_str(ctx, timerText, pillX + floor((pillW - tw) * 0.5), textY, barFont, white95, NULL);
+        if (progress >= 0.0) {
+            CGFloat trackX = pillX + 4.0;
+            CGFloat trackW = pillW - 8.0;
+            CGFloat barY = bar.origin.y + 4.5;
+            CGPathRef track = CGPathCreateWithRoundedRect(CGRectMake(trackX, barY, trackW, 1.5), 0.75, 0.75, NULL);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.16);
+            CGContextAddPath(ctx, track);
+            CGContextFillPath(ctx);
+            CGPathRelease(track);
+
+            CGFloat fillW = MAX(1.5, trackW * MIN(1.0, progress));
+            CGPathRef fill = CGPathCreateWithRoundedRect(CGRectMake(trackX, barY, fillW, 1.5), 0.75, 0.75, NULL);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.74);
+            CGContextAddPath(ctx, fill);
+            CGContextFillPath(ctx);
+            CGPathRelease(fill);
+        }
     }
 
     // Left menu label
@@ -241,7 +258,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CTFontRef fFont = (__bridge CTFontRef)[NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     CGColorRef fMuted = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.34);
     CGColorRef fGreen = CGColorCreateSRGB(0.19, 0.82, 0.35, 0.85);
-    draw_str(ctx, "v1.1.0", 9.0, 9.0, fFont, fMuted, NULL);
+    draw_str(ctx, "v1.2.0", 9.0, 9.0, fFont, fMuted, NULL);
     const char *upd = "Up to date";
     CGFloat uw = measure_str(upd, fFont);
     draw_str(ctx, upd, 223.0 - ceil(uw), 9.0, fFont, fGreen, NULL);
@@ -294,23 +311,23 @@ int main(int argc, const char *argv[]) {
         CGRect leftCard = CGRectMake(24.0, 24.0, 396.0, 268.0);
         draw_rounded_card(ctx, leftCard, 14.0);
         CGFloat tcx = 0;
-        draw_menubar(ctx, leftCard, "24m", NO, NO, &tcx);
+        draw_menubar(ctx, leftCard, "24m", NO, NO, 0.96, &tcx);
         draw_popover(ctx, floor(tcx - 116.0), CGRectGetMaxY(leftCard) - 28.0 - 90.0 - 10.0);
 
         draw_str(ctx, "Compact Zero-TextKit Popover", leftCard.origin.x + 20.0, leftCard.origin.y + 42.0, capBold, fgMain, NULL);
-        draw_str(ctx, "Exact MM:SS peek, Pause/Resume, +5 extend & study presets", leftCard.origin.x + 20.0, leftCard.origin.y + 22.0, capSub, fgMute, NULL);
+        draw_str(ctx, "Live MM:SS peek, +5/-5 adjust & editable study presets", leftCard.origin.x + 20.0, leftCard.origin.y + 22.0, capSub, fgMute, NULL);
 
         // Top-right card: Final-minute 1s countdown
         CGRect trCard = CGRectMake(438.0, 166.0, 298.0, 126.0);
         draw_rounded_card(ctx, trCard, 14.0);
-        draw_menubar(ctx, trCard, "00:42", NO, NO, NULL);
-        draw_str(ctx, "Adaptive 1m \xE2\x86\x92 1s Countdown", trCard.origin.x + 18.0, trCard.origin.y + 40.0, capBold, fgMain, NULL);
-        draw_str(ctx, "0.0% CPU >1m, live seconds in final minute", trCard.origin.x + 18.0, trCard.origin.y + 20.0, capSub, fgMute, NULL);
+        draw_menubar(ctx, trCard, "00:42", NO, NO, 0.70, NULL);
+        draw_str(ctx, "Adaptive 1m \xE2\x86\x92 1s + Progress Bar", trCard.origin.x + 18.0, trCard.origin.y + 40.0, capBold, fgMain, NULL);
+        draw_str(ctx, "0.0% CPU >1m, 1.5px hairline & live final minute", trCard.origin.x + 18.0, trCard.origin.y + 20.0, capSub, fgMute, NULL);
 
         // Bottom-right card: Finished red pill
         CGRect brCard = CGRectMake(438.0, 24.0, 298.0, 126.0);
         draw_rounded_card(ctx, brCard, 14.0);
-        draw_menubar(ctx, brCard, "00:00", YES, NO, NULL);
+        draw_menubar(ctx, brCard, "00:00", YES, NO, -1.0, NULL);
         draw_str(ctx, "Pulsing Red 00:00 Finish Alert", brCard.origin.x + 18.0, brCard.origin.y + 40.0, capBold, fgMain, NULL);
         draw_str(ctx, "5 smooth GPU pulses, then solid red pill", brCard.origin.x + 18.0, brCard.origin.y + 20.0, capSub, fgMute, NULL);
 

@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BasicTimer — Ultra-Minimal macOS Menubar Timer</title>
-  <meta name="description" content="A near-zero-resource native macOS menubar countdown timer. 13 MB physical footprint, 0.0% idle CPU, 170 KB universal binary." />
+  <meta name="description" content="A near-zero-resource native macOS menubar countdown timer. 13 MB physical footprint, 0.0% idle CPU, 220 KB universal binary." />
   <meta property="og:title" content="BasicTimer — Ultra-Minimal macOS Menubar Timer" />
-  <meta property="og:description" content="13 MB physical footprint · 0.0% idle CPU · 170 KB Universal Binary · Zero dependencies." />
+  <meta property="og:description" content="13 MB physical footprint · 0.0% idle CPU · 220 KB Universal Binary · Zero dependencies." />
   <meta property="og:image" content="https://mustafasahin0.github.io/BasicTimer/preview.png" />
   <link rel="icon" type="image/png" href="icon.png" />
   <style>
@@ -193,17 +193,37 @@
       font-variant-numeric: tabular-nums;
     }
     .menubar-timer {
+      position: relative;
       font-family: var(--sans);
       font-variant-numeric: tabular-nums;
       font-weight: 500;
       font-size: 13px;
-      padding: 2px 7px;
+      padding: 2px 7px 4px;
       border-radius: 5px;
       cursor: pointer;
       transition: background 0.15s ease, opacity 0.15s ease;
       border: none;
       background: transparent;
       color: rgba(255, 255, 255, 0.96);
+    }
+    .menubar-progress {
+      position: absolute;
+      left: 5px;
+      right: 5px;
+      bottom: 1px;
+      height: 1.5px;
+      border-radius: 1px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+      opacity: 0;
+    }
+    .menubar-progress.visible { opacity: 1; }
+    .menubar-progress > span {
+      display: block;
+      height: 100%;
+      width: 100%;
+      border-radius: 1px;
+      background: rgba(255, 255, 255, 0.74);
     }
     .menubar-timer:hover { background: rgba(255, 255, 255, 0.12); }
     .menubar-timer.paused { opacity: 0.48; }
@@ -446,14 +466,14 @@
         Enter a time, watch it count down in your macOS menubar, and get a pulsing red alert at <code>00:00</code>. That's it.
       </p>
       <div class="cta-row">
-        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.1.0-universal.dmg">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.2.0-universal.dmg">
           ↓ Download BasicTimer.dmg
         </a>
         <a id="source-btn" class="btn btn-secondary" href="https://github.com/mustafasahin0/BasicTimer" target="_blank" rel="noopener">
           View Source
         </a>
       </div>
-      <p class="meta-note">v1.1.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · Homebrew Cask · MIT License</p>
+      <p class="meta-note">v1.2.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · Homebrew Cask · MIT License</p>
     </header>
 
     <!-- Live Interactive Demo -->
@@ -466,7 +486,7 @@
           <span>Edit</span>
         </div>
         <div class="macos-right">
-          <button id="demo-timer" class="menubar-timer" title="Click to set timer (Right-click to pause/reset)">00:00</button>
+          <button id="demo-timer" class="menubar-timer" title="Click to set timer (Right-click to pause/reset)"><span id="demo-timer-text">00:00</span><span id="demo-prog" class="menubar-progress"><span id="demo-prog-fill"></span></span></button>
           <span style="font-size:12px;opacity:0.7;">100%</span>
           <span id="demo-clock" style="font-size:12.5px;">18:30</span>
         </div>
@@ -486,7 +506,7 @@
             <button class="preset-btn" data-sec="3000">50m</button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;padding:1px 3px 0;font-size:10.5px;color:rgba(255,255,255,0.36);">
-            <span>v1.1.0</span>
+            <span>v1.2.0</span>
             <span style="color:rgba(48,209,88,0.85);">Up to date</span>
           </div>
         </div>
@@ -505,7 +525,7 @@
         <div class="stat-lbl">Idle &amp; &gt;1m CPU</div>
       </div>
       <div class="stat-card">
-        <div class="stat-val">170 KB</div>
+        <div class="stat-val">220 KB</div>
         <div class="stat-lbl">Universal Binary</div>
       </div>
       <div class="stat-card">
@@ -534,8 +554,8 @@
         <p>No <code>NSMenu</code>, no <code>NSTextField</code>, no SwiftUI. The floating input pill is drawn with pure CoreGraphics and deallocated immediately when closed.</p>
       </div>
       <div class="feat">
-        <h3>Fast Keyboard &amp; Click Flow</h3>
-        <p>Supports <code>5</code>, <code>1:30</code>, <code>45s</code>, <code>+5</code> to extend, <code>Space</code> or right-click to pause/resume, exact <code>MM:SS</code> peek, and 1-click study presets.</p>
+        <h3>Editable Presets &amp; Progress Hairline</h3>
+        <p>Supports <code>1h30m</code>, <code>1:30</code>, <code>+5</code>/<code>-5</code>, right-click/<code>⌥</code>-click editable presets, a 1.5px zero-CPU progress hairline, and live <code>MM:SS</code> peek.</p>
       </div>
     </section>
 
@@ -563,7 +583,7 @@ cd BasicTimer && make install</pre>
         const user = host.replace('.github.io', '');
         const repo = window.location.pathname.split('/').filter(Boolean)[0] || 'BasicTimer';
         const base = `https://github.com/${user}/${repo}`;
-        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.1.0-universal.dmg`;
+        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.2.0-universal.dmg`;
         document.getElementById('source-btn').href = base;
         document.getElementById('nav-github').href = base;
       }
@@ -572,6 +592,9 @@ cd BasicTimer && make install</pre>
     // Live interactive menubar demo
     (function demo() {
       const timerEl = document.getElementById('demo-timer');
+      const timerTxt = document.getElementById('demo-timer-text');
+      const progWrap = document.getElementById('demo-prog');
+      const progFill = document.getElementById('demo-prog-fill');
       const pop = document.getElementById('demo-popover');
       const input = document.getElementById('demo-input');
       const pauseBtn = document.getElementById('demo-pause');
@@ -587,7 +610,7 @@ cd BasicTimer && make install</pre>
       setInterval(updateClock, 30000);
 
       let state = 'idle'; // idle | running | paused | finished
-      let endAt = 0, pausedRem = 0, lastDur = 0, tid = null;
+      let endAt = 0, totalDur = 0, pausedRem = 0, lastDur = 0, tid = null;
 
       function parseSec(raw) {
         const s = raw.trim().toLowerCase();
@@ -628,14 +651,18 @@ cd BasicTimer && make install</pre>
       function render() {
         timerEl.classList.remove('paused', 'finished', 'pulsing');
         if (state === 'idle') {
-          timerEl.textContent = '00:00';
+          timerTxt.textContent = '00:00';
+          progWrap.classList.remove('visible');
           pauseBtn.textContent = '▶';
         } else if (state === 'finished') {
-          timerEl.textContent = '00:00';
+          timerTxt.textContent = '00:00';
+          progWrap.classList.remove('visible');
           timerEl.classList.add('finished', 'pulsing');
           pauseBtn.textContent = '▶';
         } else if (state === 'paused') {
-          timerEl.textContent = fmtAdaptive(Math.ceil(pausedRem));
+          timerTxt.textContent = fmtAdaptive(Math.ceil(pausedRem));
+          progWrap.classList.add('visible');
+          progFill.style.width = `${Math.max(4, Math.min(100, (pausedRem / Math.max(1, totalDur)) * 100))}%`;
           timerEl.classList.add('paused');
           pauseBtn.textContent = '▶';
         } else {
@@ -647,7 +674,9 @@ cd BasicTimer && make install</pre>
             return;
           }
           const remSec = Math.ceil(rem - 0.05);
-          timerEl.textContent = fmtAdaptive(remSec);
+          timerTxt.textContent = fmtAdaptive(remSec);
+          progWrap.classList.add('visible');
+          progFill.style.width = `${Math.max(4, Math.min(100, (rem / Math.max(1, totalDur)) * 100))}%`;
           pauseBtn.textContent = '⏸';
           const nextBoundary = remSec > 60 ? Math.floor((remSec - 1) / 60) * 60 : remSec - 1;
           const delayMs = Math.max(50, (rem - nextBoundary) * 1000);
@@ -658,6 +687,7 @@ cd BasicTimer && make install</pre>
       function start(sec) {
         stop();
         lastDur = sec;
+        totalDur = sec;
         endAt = Date.now() + sec * 1000;
         state = 'running';
         pop.classList.add('hidden');

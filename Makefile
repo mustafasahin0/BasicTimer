@@ -1,4 +1,4 @@
-VERSION := 1.1.0
+VERSION := 1.2.0
 APP := BasicTimer.app
 BIN := $(APP)/Contents/MacOS/BasicTimer
 PLIST := $(APP)/Contents/Info.plist
@@ -9,7 +9,7 @@ DMG := dist/BasicTimer-$(VERSION)-universal.dmg
 CFLAGS := -Os -Wall -Wextra -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0
 LDFLAGS := -Wl,-dead_strip -framework AppKit -framework CoreText -framework QuartzCore
 
-.PHONY: all universal icon dmg install run clean
+.PHONY: all universal test icon dmg install run clean
 
 all: $(BIN) $(PLIST) $(BUNDLE_ICNS)
 	codesign --force --deep --sign - $(APP)
@@ -27,6 +27,12 @@ universal: $(PLIST) $(BUNDLE_ICNS)
 	strip -x $(BIN)
 	rm -rf /tmp/bt-build
 	codesign --force --deep --sign - $(APP)
+
+test: BasicTimer.m tests/test_basictimer.m
+	@mkdir -p /tmp/bt-build
+	clang $(CFLAGS) -Werror $(LDFLAGS) tests/test_basictimer.m -o /tmp/bt-build/test_basictimer
+	/tmp/bt-build/test_basictimer
+	rm -rf /tmp/bt-build
 
 $(ICNS): scripts/make_icon.m
 	@mkdir -p Resources docs /tmp/BasicTimer.iconset

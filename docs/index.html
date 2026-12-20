@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BasicTimer — Ultra-Minimal macOS Menubar Timer</title>
+  <meta name="description" content="A near-zero-resource native macOS menubar countdown timer. 13 MB physical footprint, 0.0% idle CPU, 170 KB universal binary." />
+  <meta property="og:title" content="BasicTimer — Ultra-Minimal macOS Menubar Timer" />
+  <meta property="og:description" content="13 MB physical footprint · 0.0% idle CPU · 170 KB Universal Binary · Zero dependencies." />
+  <meta property="og:image" content="https://mustafasahin0.github.io/BasicTimer/preview.png" />
+  <link rel="icon" type="image/png" href="icon.png" />
+  <style>
+    :root {
+      --bg: #0b0c0f;
+      --surface: #15171c;
+      --surface-2: #1c1f26;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f4f6;
+      --muted: #9398a3;
+      --red: #ff453a;
+      --red-glow: rgba(255, 69, 58, 0.25);
+      --blue: #0a84ff;
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(600px 360px at 50% -60px, rgba(255, 69, 58, 0.13), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 40px 24px 88px;
+    }
+
+    /* Top Nav */
+    nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 64px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+    }
+    .nav-links {
+      display: flex;
+      gap: 20px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      margin-bottom: 56px;
+    }
+    .hero-icon {
+      width: 96px;
+      height: 96px;
+      margin-bottom: 20px;
+      filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.55));
+    }
+    .pill-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 20px;
+    }
+    .pill-tag .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+    }
+    h1 {
+      font-size: clamp(34px, 6vw, 52px);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
+      margin-bottom: 16px;
+    }
+    .subtitle {
+      font-size: 17px;
+      color: var(--muted);
+      max-width: 540px;
+      margin: 0 auto 30px;
+    }
+
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      cursor: pointer;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: #ffffff;
+      color: #0b0c0f;
+    }
+    .btn-primary:hover { background: #e8eaee; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+    }
+    .btn-secondary:hover { background: var(--surface-2); }
+    .meta-note {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    /* Interactive Menubar Demo */
+    .demo-shell {
+      background: linear-gradient(180deg, #1b1e26 0%, #12141a 100%);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      margin-bottom: 56px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    }
+    .macos-bar {
+      height: 32px;
+      background: rgba(24, 26, 32, 0.92);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      user-select: none;
+    }
+    .macos-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      color: rgba(255, 255, 255, 0.85);
+      font-weight: 500;
+    }
+    .macos-left span:not(:first-child) {
+      font-weight: 400;
+      color: rgba(255, 255, 255, 0.55);
+      font-size: 12.5px;
+    }
+    .macos-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      color: rgba(255, 255, 255, 0.85);
+      font-variant-numeric: tabular-nums;
+    }
+    .menubar-timer {
+      font-family: var(--sans);
+      font-variant-numeric: tabular-nums;
+      font-weight: 500;
+      font-size: 13px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background 0.15s ease, opacity 0.15s ease;
+      border: none;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.96);
+    }
+    .menubar-timer:hover { background: rgba(255, 255, 255, 0.12); }
+    .menubar-timer.paused { opacity: 0.48; }
+    .menubar-timer.finished {
+      background: var(--red);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .menubar-timer.pulsing {
+      animation: redPulse 0.9s ease-in-out 5;
+    }
+    @keyframes redPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+
+    .demo-canvas {
+      position: relative;
+      height: 170px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      padding-bottom: 18px;
+      background:
+        radial-gradient(360px 180px at 78% 0%, rgba(10, 132, 255, 0.08), transparent 70%),
+        radial-gradient(280px 160px at 78% 0%, rgba(255, 69, 58, 0.07), transparent 65%);
+    }
+    .demo-hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .popover {
+      position: absolute;
+      top: 10px;
+      right: 52px;
+      width: 238px;
+      padding: 7px;
+      border-radius: 11px;
+      background: rgba(37, 37, 40, 0.97);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: opacity 0.12s ease, transform 0.12s ease;
+    }
+    .popover.hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-4px);
+    }
+    .pop-top {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .pop-input {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 7px;
+      background: #17171a;
+      border: 1.25px solid rgba(10, 132, 255, 0.65);
+      color: #fff;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .pop-input.err { border-color: var(--red); }
+    .pop-input::placeholder { color: rgba(255, 255, 255, 0.42); font-family: var(--sans); }
+    .icon-btn {
+      width: 24px;
+      height: 26px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.62);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+    .icon-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+    .icon-btn.quit:hover { background: rgba(255, 69, 58, 0.22); color: var(--red); }
+
+    .pop-presets {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .preset-btn {
+      height: 23px;
+      border-radius: 6.5px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(255, 255, 255, 0.82);
+      font-size: 11.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+    .preset-btn:hover {
+      background: rgba(255, 255, 255, 0.15);
+      border-color: rgba(255, 255, 255, 0.22);
+      color: #fff;
+    }
+
+    /* Stats Grid */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 56px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 16px;
+      text-align: center;
+    }
+    .stat-val {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 4px;
+    }
+    .stat-lbl {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Features */
+    .section-title {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 16px;
+      font-weight: 600;
+    }
+    .features {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      margin-bottom: 56px;
+    }
+    .feat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .feat h3 {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .feat p {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #e5e7eb;
+    }
+
+    /* Install box */
+    .install-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 22px;
+      margin-bottom: 56px;
+    }
+    .install-box p {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    pre {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: #0d0e12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      color: #d4d7de;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    @media (max-width: 640px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      .features { grid-template-columns: 1fr; }
+      .popover { right: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <div class="brand">
+        <img src="icon.png" alt="BasicTimer" />
+        <span>BasicTimer</span>
+      </div>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a id="nav-github" href="https://github.com/mustafasahin0/BasicTimer" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <img class="hero-icon" src="icon.png" alt="BasicTimer macOS Icon" />
+      <div>
+        <span class="pill-tag"><span class="dot"></span> Native Objective-C · macOS 13+ Universal</span>
+      </div>
+      <h1>A menubar timer that<br/>uses almost nothing.</h1>
+      <p class="subtitle">
+        Enter a time, watch it count down in your macOS menubar, and get a pulsing red alert at <code>00:00</code>. That's it.
+      </p>
+      <div class="cta-row">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.0-universal.dmg">
+          ↓ Download BasicTimer.dmg
+        </a>
+        <a id="source-btn" class="btn btn-secondary" href="https://github.com/mustafasahin0/BasicTimer" target="_blank" rel="noopener">
+          View Source
+        </a>
+      </div>
+      <p class="meta-note">v1.0.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · MIT License</p>
+    </header>
+
+    <!-- Live Interactive Demo -->
+    <section class="demo-shell" aria-label="Interactive menubar demo">
+      <div class="macos-bar">
+        <div class="macos-left">
+          <span></span>
+          <span>Finder</span>
+          <span>File</span>
+          <span>Edit</span>
+        </div>
+        <div class="macos-right">
+          <button id="demo-timer" class="menubar-timer" title="Click to set timer (Right-click to pause/reset)">00:00</button>
+          <span style="font-size:12px;opacity:0.7;">100%</span>
+          <span id="demo-clock" style="font-size:12.5px;">18:30</span>
+        </div>
+      </div>
+      <div class="demo-canvas">
+        <div id="demo-popover" class="popover">
+          <div class="pop-top">
+            <input id="demo-input" class="pop-input" type="text" placeholder="Try 3s, 1:30, +5..." autocomplete="off" />
+            <button id="demo-pause" class="icon-btn" title="Pause / Resume (Space)">▶</button>
+            <button id="demo-reset" class="icon-btn" title="Reset (r)">↺</button>
+            <button id="demo-close" class="icon-btn quit" title="Close (Esc)">✕</button>
+          </div>
+          <div class="pop-presets">
+            <button class="preset-btn" data-sec="300">5m</button>
+            <button class="preset-btn" data-sec="900">15m</button>
+            <button class="preset-btn" data-sec="1500">25m</button>
+            <button class="preset-btn" data-sec="3000">50m</button>
+          </div>
+        </div>
+        <p class="demo-hint">Interactive preview — type <code>3s</code> + Enter to see the red finish pulse, or click any preset.</p>
+      </div>
+    </section>
+
+    <!-- Live Measured Benchmarks -->
+    <section class="stats" aria-label="Measured resource benchmarks">
+      <div class="stat-card">
+        <div class="stat-val">13 MB</div>
+        <div class="stat-lbl">Physical Footprint</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val">0.0%</div>
+        <div class="stat-lbl">Idle &amp; &gt;1m CPU</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val">170 KB</div>
+        <div class="stat-lbl">Universal Binary</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val">0</div>
+        <div class="stat-lbl">Dependencies</div>
+      </div>
+    </section>
+
+    <h2 id="features" class="section-title">Screenshots &amp; Design</h2>
+    <section style="margin-bottom: 48px;">
+      <img src="preview.png" alt="BasicTimer menubar popover, countdown, and red finish alert screenshots" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--border-strong);display:block;box-shadow:0 20px 50px rgba(0,0,0,0.45);" />
+    </section>
+
+    <h2 class="section-title">Engineered for Zero Waste</h2>
+    <section class="features">
+      <div class="feat">
+        <h3>Direct CALayer Glyph Atlas</h3>
+        <p>Pre-renders digits into a 46 KB Retina sprite sheet and updates only changed layer slices—no AppKit Auto Layout or CoreText redraws per tick.</p>
+      </div>
+      <div class="feat">
+        <h3>Adaptive 1m → 1s Wakeups</h3>
+        <p>Wakes once per minute while over a minute remains (<code>25m</code>), switches to live seconds (<code>01:00</code>) for the final minute, and sleeps at <code>0.0%</code> CPU when idle or paused.</p>
+      </div>
+      <div class="feat">
+        <h3>Ephemeral Zero-TextKit UI</h3>
+        <p>No <code>NSMenu</code>, no <code>NSTextField</code>, no SwiftUI. The floating input pill is drawn with pure CoreGraphics and deallocated immediately when closed.</p>
+      </div>
+      <div class="feat">
+        <h3>Fast Keyboard &amp; Click Flow</h3>
+        <p>Supports <code>5</code>, <code>1:30</code>, <code>45s</code>, <code>+5</code> to extend, <code>Space</code> or right-click to pause/resume, exact <code>MM:SS</code> peek, and 1-click study presets.</p>
+      </div>
+    </section>
+
+    <h2 id="install" class="section-title">Install &amp; First Launch</h2>
+    <section class="install-box">
+      <p>Download the DMG, drag <strong>BasicTimer</strong> to <strong>Applications</strong>. Because this free open-source release is ad-hoc signed rather than notarized, right-click → <strong>Open</strong> on first launch or run:</p>
+      <pre>xattr -cr /Applications/BasicTimer.app</pre>
+      <p style="margin-top:16px;">Or compile from source in ~1 second (requires Xcode Command Line Tools):</p>
+      <pre>git clone https://github.com/mustafasahin0/BasicTimer.git
+cd BasicTimer && make install</pre>
+    </section>
+
+    <footer>
+      <span>BasicTimer · Built in pure Objective-C for macOS</span>
+      <span>MIT License</span>
+    </footer>
+  </div>
+
+  <script>
+    // Auto-wire GitHub Release & repo URLs when hosted on GitHub Pages (<user>.github.io/<repo>)
+    (function wireLinks() {
+      const host = window.location.hostname;
+      if (host.endsWith('.github.io')) {
+        const user = host.replace('.github.io', '');
+        const repo = window.location.pathname.split('/').filter(Boolean)[0] || 'BasicTimer';
+        const base = `https://github.com/${user}/${repo}`;
+        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.0.0-universal.dmg`;
+        document.getElementById('source-btn').href = base;
+        document.getElementById('nav-github').href = base;
+      }
+    })();
+
+    // Live interactive menubar demo
+    (function demo() {
+      const timerEl = document.getElementById('demo-timer');
+      const pop = document.getElementById('demo-popover');
+      const input = document.getElementById('demo-input');
+      const pauseBtn = document.getElementById('demo-pause');
+      const resetBtn = document.getElementById('demo-reset');
+      const closeBtn = document.getElementById('demo-close');
+      const clockEl = document.getElementById('demo-clock');
+
+      const updateClock = () => {
+        const d = new Date();
+        clockEl.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+      };
+      updateClock();
+      setInterval(updateClock, 30000);
+
+      let state = 'idle'; // idle | running | paused | finished
+      let endAt = 0, pausedRem = 0, lastDur = 0, tid = null;
+
+      function parseSec(raw) {
+        const s = raw.trim().toLowerCase();
+        if (!s) return 0;
+        if (s.includes(':')) {
+          const p = s.split(':').map(Number);
+          if (p.some(isNaN)) return 0;
+          if (p.length === 2) return Math.round(p[0] * 60 + p[1]);
+          if (p.length === 3) return Math.round(p[0] * 3600 + p[1] * 60 + p[2]);
+          return 0;
+        }
+        if (s.endsWith('s')) return Math.round(parseFloat(s) || 0);
+        if (s.endsWith('m')) return Math.round((parseFloat(s) || 0) * 60);
+        if (s.endsWith('h')) return Math.round((parseFloat(s) || 0) * 3600);
+        return Math.round((parseFloat(s) || 0) * 60);
+      }
+
+      function fmtAdaptive(sec) {
+        if (sec <= 0) return '00:00';
+        if (sec <= 60) {
+          const m = String(Math.floor(sec / 60)).padStart(2, '0');
+          const s = String(sec % 60).padStart(2, '0');
+          return `${m}:${s}`;
+        }
+        const mins = Math.ceil(sec / 60);
+        if (mins >= 60) return `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, '0')}m`;
+        return `${mins}m`;
+      }
+
+      function fmtExact(sec) {
+        const m = String(Math.floor(sec / 60)).padStart(2, '0');
+        const s = String(sec % 60).padStart(2, '0');
+        return `${m}:${s}`;
+      }
+
+      function stop() { if (tid) { clearTimeout(tid); tid = null; } }
+
+      function render() {
+        timerEl.classList.remove('paused', 'finished', 'pulsing');
+        if (state === 'idle') {
+          timerEl.textContent = '00:00';
+          pauseBtn.textContent = '▶';
+        } else if (state === 'finished') {
+          timerEl.textContent = '00:00';
+          timerEl.classList.add('finished', 'pulsing');
+          pauseBtn.textContent = '▶';
+        } else if (state === 'paused') {
+          timerEl.textContent = fmtAdaptive(Math.ceil(pausedRem));
+          timerEl.classList.add('paused');
+          pauseBtn.textContent = '▶';
+        } else {
+          const rem = Math.max(0, (endAt - Date.now()) / 1000);
+          if (rem <= 0.05) {
+            stop();
+            state = 'finished';
+            render();
+            return;
+          }
+          const remSec = Math.ceil(rem - 0.05);
+          timerEl.textContent = fmtAdaptive(remSec);
+          pauseBtn.textContent = '⏸';
+          const nextBoundary = remSec > 60 ? (Math.ceil(remSec / 60) - 1) * 60 : remSec - 1;
+          const delayMs = Math.max(50, (rem - nextBoundary) * 1000);
+          tid = setTimeout(render, delayMs);
+        }
+      }
+
+      function start(sec) {
+        stop();
+        lastDur = sec;
+        endAt = Date.now() + sec * 1000;
+        state = 'running';
+        pop.classList.add('hidden');
+        render();
+      }
+
+      function openPop() {
+        input.value = '';
+        input.classList.remove('err');
+        if (state === 'running') {
+          const r = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+          input.placeholder = `${fmtExact(r)} left`;
+        } else if (state === 'paused') {
+          input.placeholder = `${fmtExact(Math.ceil(pausedRem))} paused`;
+        } else {
+          input.placeholder = 'Try 3s, 1:30, +5...';
+        }
+        pop.classList.remove('hidden');
+        input.focus();
+      }
+
+      function togglePause() {
+        if (state === 'running') {
+          stop();
+          pausedRem = Math.max(0, (endAt - Date.now()) / 1000);
+          state = 'paused';
+          render();
+        } else if (state === 'paused') {
+          endAt = Date.now() + pausedRem * 1000;
+          state = 'running';
+          render();
+        } else if (lastDur > 0) {
+          start(lastDur);
+        }
+      }
+
+      timerEl.addEventListener('click', () => {
+        if (pop.classList.contains('hidden')) openPop();
+        else pop.classList.add('hidden');
+      });
+      timerEl.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        pop.classList.add('hidden');
+        if (state === 'running' || state === 'paused') togglePause();
+        else if (state === 'finished') { stop(); state = 'idle'; render(); }
+      });
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { pop.classList.add('hidden'); return; }
+        if (e.key === ' ' && input.value === '') { e.preventDefault(); pop.classList.add('hidden'); togglePause(); return; }
+        if (e.key === 'Enter') {
+          const v = input.value.trim();
+          if (v.startsWith('+')) {
+            const add = parseSec(v.slice(1));
+            if (add <= 0) { input.classList.add('err'); return; }
+            pop.classList.add('hidden');
+            if (state === 'running') { stop(); endAt += add * 1000; render(); }
+            else if (state === 'paused') { pausedRem += add; render(); }
+            else start(add);
+            return;
+          }
+          const sec = parseSec(v);
+          if (sec <= 0) { input.classList.add('err'); return; }
+          start(sec);
+        } else {
+          input.classList.remove('err');
+        }
+      });
+
+      pauseBtn.addEventListener('click', () => { pop.classList.add('hidden'); togglePause(); });
+      resetBtn.addEventListener('click', () => { stop(); state = 'idle'; pop.classList.add('hidden'); render(); });
+      closeBtn.addEventListener('click', () => pop.classList.add('hidden'));
+      document.querySelectorAll('.preset-btn').forEach(b => {
+        b.addEventListener('click', () => start(Number(b.dataset.sec)));
+      });
+    })();
+  </script>
+</body>
+</html>

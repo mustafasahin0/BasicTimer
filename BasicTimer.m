@@ -1,0 +1,1231 @@
+#import <AppKit/AppKit.h>
+#import <CoreText/CoreText.h>
+#import <QuartzCore/QuartzCore.h>
+#include <malloc/malloc.h>
+#include <ctype.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+// -----------------------------------------------------------------------------
+// Pure C time parsing & adaptive formatting (zero ObjC heap allocations)
+// -----------------------------------------------------------------------------
+
+static const char kGlyphChars[] = "0123456789:mh";
+enum { kGlyphCount = 13, kMaxDisplayGlyphs = 6 };
+
+static int glyph_index_for_char(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c == ':') return 10;
+    if (c == 'm') return 11;
+    if (c == 'h') return 12;
+    return -1;
+}
+
+static int parse_time_seconds(const char *raw) {
+    if (!raw) return 0;
+    while (*raw && isspace((unsigned char)*raw)) raw++;
+    size_t len = strlen(raw);
+    while (len > 0 && isspace((unsigned char)raw[len - 1])) len--;
+    if (len == 0 || len >= 64) return 0;
+
+    char buf[64];
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = (char)tolower((unsigned char)raw[i]);
+    }
+    buf[len] = '\0';
+
+    double total = 0.0;
+    char *colon1 = strchr(buf, ':');
+    if (colon1) {
+        char *colon2 = strchr(colon1 + 1, ':');
+        char *end1 = NULL, *end2 = NULL, *end3 = NULL;
+        if (!colon2) {
+            *colon1 = '\0';
+            double m = strtod(buf, &end1);
+            double s = strtod(colon1 + 1, &end2);
+            if (*end1 != '\0' || *end2 != '\0' || end1 == buf || end2 == colon1 + 1 || m < 0 || s < 0) return 0;
+            total = m * 60.0 + s;
+        } else {
+            if (strchr(colon2 + 1, ':')) return 0;
+            *colon1 = '\0';
+            *colon2 = '\0';
+            double h = strtod(buf, &end1);
+            double m = strtod(colon1 + 1, &end2);
+            double s = strtod(colon2 + 1, &end3);
+            if (*end1 != '\0' || *end2 != '\0' || *end3 != '\0' ||
+                end1 == buf || end2 == colon1 + 1 || end3 == colon2 + 1 ||
+                h < 0 || m < 0 || s < 0) return 0;
+            total = h * 3600.0 + m * 60.0 + s;
+        }
+    } else {
+        char last = buf[len - 1];
+        double mult = 60.0;
+        if (last == 's') { mult = 1.0; buf[len - 1] = '\0'; }
+        else if (last == 'm') { mult = 60.0; buf[len - 1] = '\0'; }
+        else if (last == 'h') { mult = 3600.0; buf[len - 1] = '\0'; }
+        char *end = NULL;
+        double v = strtod(buf, &end);
+        if (*end != '\0' || end == buf || v <= 0.0) return 0;
+        total = v * mult;
+    }
+
+    int rounded = (int)llround(total);
+    return rounded > 0 ? rounded : 0;
+}
+
+// Formats remaining seconds into ASCII buffer & returns length (<= 6 for <100h).
+// > 60s: minute granularity ("5m", "1h30m"); <= 60s: second granularity ("01:00", "00:45", "00:00").
+static int format_adaptive_time(int remSec, char out[8]) {
+    if (remSec <= 0) {
+        memcpy(out, "00:00", 6);
+        return 5;
+    }
+    if (remSec <= 60) {
+        int m = remSec / 60;
+        int s = remSec % 60;
+        out[0] = (char)('0' + (m / 10));
+        out[1] = (char)('0' + (m % 10));
+        out[2] = ':';
+        out[3] = (char)('0' + (s / 10));
+        out[4] = (char)('0' + (s % 10));
+        out[5] = '\0';
+        return 5;
+    }
+    int mins = (remSec + 59) / 60;
+    if (mins >= 60) {
+        int h = mins / 60;
+        int m = mins % 60;
+        if (h > 99) h = 99;
+        return snprintf(out, 8, "%dh%02dm", h, m);
+    }
+    return snprintf(out, 8, "%dm", mins);
+}
+
+// Formats exact remaining time for popover peek ("24:17 left", "1:05:12 paused").
+static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
+    if (remSec < 0) remSec = 0;
+    int h = remSec / 3600;
+    int m = (remSec % 3600) / 60;
+    int s = remSec % 60;
+    if (h > 0) {
+        snprintf(out, 32, "%d:%02d:%02d %s", h, m, s, suffix);
+    } else {
+        snprintf(out, 32, "%02d:%02d %s", m, s, suffix);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Direct CALayer glyph-atlas display view (zero drawRect, zero button.title)
+// -----------------------------------------------------------------------------
+
+@interface TimerDisplayView : NSView
+- (void)setDisplayText:(const char *)text length:(int)len isRed:(BOOL)isRed;
+- (void)setPausedDimmed:(BOOL)paused;
+@end
+
+@implementation TimerDisplayView {
+    CGImageRef _normalAtlas;
+    CGImageRef _redAtlas;
+    CALayer *_badgeLayer;
+    CALayer *_slots[kMaxDisplayGlyphs];
+    CGFloat _advances[kGlyphCount];
+    CGFloat _cellW;
+    CGFloat _cellH;
+    CGFloat _scale;
+    int8_t _curGlyphs[kMaxDisplayGlyphs];
+    int _curLen;
+    BOOL _curRed;
+    BOOL _lastDark;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.wantsLayer = YES;
+        _cellW = 12.5;
+        _cellH = 22.0;
+        _scale = 2.0;
+        _curLen = 0;
+        _curRed = NO;
+        _lastDark = NO;
+
+        _badgeLayer = [CALayer layer];
+        _badgeLayer.cornerRadius = 5.0;
+        _badgeLayer.hidden = YES;
+        [self.layer addSublayer:_badgeLayer];
+
+        for (int i = 0; i < kMaxDisplayGlyphs; i++) {
+            _curGlyphs[i] = -1;
+            CALayer *l = [CALayer layer];
+            l.hidden = YES;
+            l.contentsGravity = kCAGravityResize;
+            l.magnificationFilter = kCAFilterLinear;
+            l.minificationFilter = kCAFilterLinear;
+            [self.layer addSublayer:l];
+            _slots[i] = l;
+        }
+        [self rebuildAtlasesIfNeededForce:YES];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_normalAtlas) CGImageRelease(_normalAtlas);
+    if (_redAtlas) CGImageRelease(_redAtlas);
+}
+
+- (BOOL)isFlipped { return NO; }
+- (NSView *)hitTest:(NSPoint)point { return nil; } // Let NSStatusBarButton handle clicks
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self rebuildAtlasesIfNeededForce:NO];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    CGFloat s = self.window.backingScaleFactor;
+    if (s >= 1.0 && fabs(s - _scale) > 0.01) {
+        _scale = s;
+        [self rebuildAtlasesIfNeededForce:YES];
+    }
+}
+
+- (void)layout {
+    [super layout];
+    [self relayoutSlots];
+}
+
+- (CGImageRef)createAtlasWithColor:(CGColorRef)cgColor font:(CTFontRef)font {
+    size_t pxCellW = (size_t)ceil(_cellW * _scale);
+    size_t pxW = pxCellW * kGlyphCount;
+    size_t pxH = (size_t)ceil(_cellH * _scale);
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, pxW, pxH, 8, pxW * 4, cs,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NULL;
+
+    CGContextScaleCTM(ctx, _scale, _scale);
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetAllowsFontSmoothing(ctx, false);
+    CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+
+    CGFloat capH = CTFontGetCapHeight(font);
+    CGFloat baselineY = floor((_cellH - capH) * 0.5) + 0.5;
+
+    const void *keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+    const void *vals[2] = { font, cgColor };
+    CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
+                                               &kCFTypeDictionaryKeyCallBacks,
+                                               &kCFTypeDictionaryValueCallBacks);
+
+    for (int i = 0; i < kGlyphCount; i++) {
+        UniChar uc = (UniChar)kGlyphChars[i];
+        CFStringRef str = CFStringCreateWithCharacters(kCFAllocatorDefault, &uc, 1);
+        CFAttributedStringRef astr = CFAttributedStringCreate(kCFAllocatorDefault, str, attrs);
+        CTLineRef line = CTLineCreateWithAttributedString(astr);
+
+        double adv = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        _advances[i] = (CGFloat)ceil(adv);
+        CGFloat x = (CGFloat)i * _cellW + (_cellW - (CGFloat)adv) * 0.5;
+
+        CGContextSetTextPosition(ctx, x, baselineY);
+        CTLineDraw(line, ctx);
+
+        CFRelease(line);
+        CFRelease(astr);
+        CFRelease(str);
+    }
+
+    CFRelease(attrs);
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return img;
+}
+
+- (void)rebuildAtlasesIfNeededForce:(BOOL)force {
+    NSAppearance *app = self.effectiveAppearance ?: [NSAppearance currentDrawingAppearance];
+    NSAppearanceName best = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    BOOL isDark = [best isEqualToString:NSAppearanceNameDarkAqua];
+    if (!force && isDark == _lastDark && _normalAtlas != NULL) {
+        return;
+    }
+    _lastDark = isDark;
+
+    CGFloat s = self.window.backingScaleFactor;
+    if (s >= 1.0) _scale = s;
+
+    NSFont *normalFont = [NSFont monospacedDigitSystemFontOfSize:13.0 weight:NSFontWeightMedium];
+    NSFont *redFont = [NSFont monospacedDigitSystemFontOfSize:13.0 weight:NSFontWeightSemibold];
+    CTFontRef ctNormal = (__bridge CTFontRef)normalFont;
+    CTFontRef ctRed = (__bridge CTFontRef)redFont;
+
+    CGColorRef normalCG = CGColorCreateSRGB(isDark ? 1.0 : 0.0,
+                                            isDark ? 1.0 : 0.0,
+                                            isDark ? 1.0 : 0.0,
+                                            isDark ? 0.96 : 0.88);
+    CGColorRef badgeRedCG = CGColorCreateSRGB(1.0,
+                                              isDark ? 0.271 : 0.231,
+                                              isDark ? 0.227 : 0.188,
+                                              1.0); // Apple dark/light systemRed
+    CGColorRef badgeTextCG = CGColorCreateSRGB(1.0, 1.0, 1.0, 1.0);
+
+    CGImageRef newRed = [self createAtlasWithColor:badgeTextCG font:ctRed];
+    CGImageRef newNormal = [self createAtlasWithColor:normalCG font:ctNormal];
+
+    CGColorRelease(normalCG);
+    CGColorRelease(badgeTextCG);
+
+    if (_normalAtlas) CGImageRelease(_normalAtlas);
+    if (_redAtlas) CGImageRelease(_redAtlas);
+    _normalAtlas = newNormal;
+    _redAtlas = newRed;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _badgeLayer.backgroundColor = badgeRedCG;
+    CGColorRelease(badgeRedCG);
+    id activeContents = (__bridge id)(_curRed ? _redAtlas : _normalAtlas);
+    for (int i = 0; i < kMaxDisplayGlyphs; i++) {
+        _slots[i].contents = activeContents;
+        _slots[i].contentsScale = _scale;
+    }
+    [self relayoutSlots];
+    [CATransaction commit];
+}
+
+- (void)relayoutSlots {
+    CGFloat bw = self.bounds.size.width;
+    CGFloat bh = self.bounds.size.height;
+    CGFloat pillH = 18.0;
+    _badgeLayer.frame = CGRectMake(2.0, floor((bh - pillH) * 0.5), MAX(0.0, bw - 4.0), pillH);
+
+    if (_curLen <= 0) return;
+    CGFloat totalW = 0.0;
+    for (int i = 0; i < _curLen; i++) {
+        int idx = _curGlyphs[i];
+        totalW += (idx >= 0 && idx < kGlyphCount) ? _advances[idx] : 8.0;
+    }
+    CGFloat x = floor((bw - totalW) * 0.5);
+    CGFloat y = floor((bh - _cellH) * 0.5);
+
+    for (int i = 0; i < _curLen; i++) {
+        int idx = _curGlyphs[i];
+        CGFloat adv = (idx >= 0 && idx < kGlyphCount) ? _advances[idx] : 8.0;
+        CGFloat slotX = x - (_cellW - adv) * 0.5;
+        _slots[i].frame = CGRectMake(slotX, y, _cellW, _cellH);
+        x += adv;
+    }
+}
+
+- (void)setDisplayText:(const char *)text length:(int)len isRed:(BOOL)isRed {
+    if (len > kMaxDisplayGlyphs) len = kMaxDisplayGlyphs;
+    int8_t nextGlyphs[kMaxDisplayGlyphs];
+    for (int i = 0; i < len; i++) {
+        nextGlyphs[i] = (int8_t)glyph_index_for_char(text[i]);
+    }
+
+    BOOL lenChanged = (len != _curLen);
+    BOOL colorChanged = (isRed != _curRed);
+    BOOL anyGlyphChanged = lenChanged || colorChanged;
+    if (!anyGlyphChanged) {
+        for (int i = 0; i < len; i++) {
+            if (nextGlyphs[i] != _curGlyphs[i]) {
+                anyGlyphChanged = YES;
+                break;
+            }
+        }
+    }
+    if (!anyGlyphChanged) return;
+
+    CGFloat invCount = 1.0 / (CGFloat)kGlyphCount;
+    id activeContents = (__bridge id)(isRed ? _redAtlas : _normalAtlas);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    if (colorChanged) {
+        _badgeLayer.hidden = !isRed;
+        for (int i = 0; i < kMaxDisplayGlyphs; i++) {
+            _slots[i].contents = activeContents;
+        }
+        _curRed = isRed;
+        if (isRed) {
+            CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            pulse.fromValue = @1.0;
+            pulse.toValue = @0.30;
+            pulse.duration = 0.45;
+            pulse.autoreverses = YES;
+            pulse.repeatCount = 5;
+            pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            pulse.removedOnCompletion = YES;
+            [self.layer addAnimation:pulse forKey:@"finishedPulse"];
+        } else {
+            [self.layer removeAnimationForKey:@"finishedPulse"];
+        }
+    }
+
+    BOOL needsRelayout = lenChanged;
+    for (int i = 0; i < len; i++) {
+        if (lenChanged || nextGlyphs[i] != _curGlyphs[i]) {
+            int oldIdx = _curGlyphs[i];
+            int newIdx = nextGlyphs[i];
+            if (oldIdx < 0 || newIdx < 0 || _advances[oldIdx] != _advances[newIdx]) {
+                needsRelayout = YES;
+            }
+            _curGlyphs[i] = (int8_t)newIdx;
+            if (newIdx >= 0) {
+                _slots[i].contentsRect = CGRectMake((CGFloat)newIdx * invCount, 0.0, invCount, 1.0);
+                _slots[i].hidden = NO;
+            } else {
+                _slots[i].hidden = YES;
+            }
+        }
+    }
+    for (int i = len; i < _curLen; i++) {
+        _slots[i].hidden = YES;
+        _curGlyphs[i] = -1;
+    }
+    _curLen = len;
+
+    if (needsRelayout) {
+        [self relayoutSlots];
+    }
+
+    [CATransaction commit];
+}
+
+- (void)setPausedDimmed:(BOOL)paused {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.opacity = paused ? 0.48f : 1.0f;
+    [CATransaction commit];
+}
+
+@end
+
+// -----------------------------------------------------------------------------
+// Ephemeral zero-NSTextField, zero-NSMenu floating input bar
+// -----------------------------------------------------------------------------
+
+@class InputView;
+
+@protocol InputViewDelegate <NSObject>
+- (void)inputViewDidSubmitText:(const char *)text;
+- (void)inputViewDidSubmitSeconds:(int)seconds;
+- (void)inputViewDidTogglePause;
+- (void)inputViewDidRequestReset;
+- (void)inputViewDidRequestQuit;
+- (void)inputViewDidCancel;
+@end
+
+@interface KeyPanel : NSPanel
+@end
+
+@implementation KeyPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+typedef NS_ENUM(int, TimerVisualState) {
+    TimerVisualStateIdle = 0,
+    TimerVisualStateRunning = 1,
+    TimerVisualStatePaused = 2,
+    TimerVisualStateFinished = 3,
+};
+
+@interface InputView : NSView
+@property (nonatomic, weak) id<InputViewDelegate> delegate;
+- (void)configurePlaceholder:(const char *)placeholder state:(TimerVisualState)state canReplay:(BOOL)canReplay;
+- (void)flashError;
+@end
+
+@implementation InputView {
+    char _buf[16];
+    char _placeholder[32];
+    int _len;
+    int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 10..13 = preset 0..3
+    TimerVisualState _timerState;
+    BOOL _canReplay;
+    BOOL _errorFlash;
+    NSTrackingArea *_trackingArea;
+}
+
+static const NSRect kFieldRect = {{7.0, 39.0}, {134.0, 26.0}};
+static const NSRect kPauseRect = {{147.0, 39.0}, {24.0, 26.0}};
+static const NSRect kResetRect = {{174.0, 39.0}, {24.0, 26.0}};
+static const NSRect kQuitRect  = {{201.0, 39.0}, {24.0, 26.0}};
+
+static const int kPresetCount = 4;
+static const char *kPresetLabels[4] = { "5m", "15m", "25m", "50m" };
+static const int kPresetSeconds[4]  = { 300, 900, 1500, 3000 };
+
+static NSRect preset_rect_at(int i) {
+    return NSMakeRect(7.0 + (CGFloat)i * 56.0, 8.0, 50.0, 23.0);
+}
+
+- (void)configurePlaceholder:(const char *)placeholder state:(TimerVisualState)state canReplay:(BOOL)canReplay {
+    if (placeholder && placeholder[0] != '\0') {
+        strlcpy(_placeholder, placeholder, sizeof(_placeholder));
+    } else {
+        strlcpy(_placeholder, "5m, 1:30, +5", sizeof(_placeholder));
+    }
+    _timerState = state;
+    _canReplay = canReplay;
+}
+
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)isOpaque { return NO; }
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_trackingArea) {
+        [self removeTrackingArea:_trackingArea];
+    }
+    _trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                 options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways)
+                                                   owner:self
+                                                userInfo:nil];
+    [self addTrackingArea:_trackingArea];
+}
+
+- (void)flashError {
+    _errorFlash = YES;
+    [self setNeedsDisplay:YES];
+    __weak InputView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        InputView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_errorFlash = NO;
+        [strongSelf setNeedsDisplay:YES];
+    });
+}
+
+- (void)drawText:(const char *)utf8 atPoint:(NSPoint)pt font:(CTFontRef)font color:(CGColorRef)color outWidth:(CGFloat *)outW {
+    CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, utf8, kCFStringEncodingUTF8);
+    if (!str) return;
+    const void *keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+    const void *vals[2] = { font, color };
+    CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
+                                               &kCFTypeDictionaryKeyCallBacks,
+                                               &kCFTypeDictionaryValueCallBacks);
+    CFAttributedStringRef astr = CFAttributedStringCreate(kCFAllocatorDefault, str, attrs);
+    CTLineRef line = CTLineCreateWithAttributedString(astr);
+    if (outW) *outW = (CGFloat)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+
+    CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+    CGContextSetTextPosition(ctx, pt.x, pt.y);
+    CTLineDraw(line, ctx);
+
+    CFRelease(line);
+    CFRelease(astr);
+    CFRelease(attrs);
+    CFRelease(str);
+}
+
+- (void)drawPauseIconInContext:(CGContextRef)ctx center:(CGPoint)c color:(CGColorRef)color {
+    CGContextSaveGState(ctx);
+    CGContextSetFillColorWithColor(ctx, color);
+    CGPathRef leftBar  = CGPathCreateWithRoundedRect(CGRectMake(c.x - 3.6, c.y - 4.6, 2.4, 9.2), 0.9, 0.9, NULL);
+    CGPathRef rightBar = CGPathCreateWithRoundedRect(CGRectMake(c.x + 1.2, c.y - 4.6, 2.4, 9.2), 0.9, 0.9, NULL);
+    CGContextAddPath(ctx, leftBar);
+    CGContextAddPath(ctx, rightBar);
+    CGContextFillPath(ctx);
+    CGPathRelease(leftBar);
+    CGPathRelease(rightBar);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawPlayIconInContext:(CGContextRef)ctx center:(CGPoint)c color:(CGColorRef)color {
+    CGContextSaveGState(ctx);
+    CGContextSetFillColorWithColor(ctx, color);
+    CGContextSetStrokeColorWithColor(ctx, color);
+    CGContextSetLineWidth(ctx, 1.2);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextMoveToPoint(ctx, c.x - 2.6, c.y - 4.2);
+    CGContextAddLineToPoint(ctx, c.x - 2.6, c.y + 4.2);
+    CGContextAddLineToPoint(ctx, c.x + 4.0, c.y);
+    CGContextClosePath(ctx);
+    CGContextDrawPath(ctx, kCGPathFillStroke);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawResetIconInContext:(CGContextRef)ctx center:(CGPoint)c color:(CGColorRef)color {
+    CGContextSaveGState(ctx);
+    CGContextSetStrokeColorWithColor(ctx, color);
+    CGContextSetLineWidth(ctx, 1.55);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+
+    // 285-degree circular arc ending at top-left
+    CGFloat r = 4.8;
+    CGFloat startAngle = (CGFloat)(135.0 * M_PI / 180.0);
+    CGFloat endAngle   = (CGFloat)(-150.0 * M_PI / 180.0);
+    CGContextAddArc(ctx, c.x, c.y, r, startAngle, endAngle, 1);
+    CGContextStrokePath(ctx);
+
+    // Crisp counter-clockwise arrowhead at top-left of arc
+    CGFloat ax = c.x + r * cos(startAngle);
+    CGFloat ay = c.y + r * sin(startAngle);
+    CGContextMoveToPoint(ctx, ax - 0.5, ay + 3.0);
+    CGContextAddLineToPoint(ctx, ax, ay);
+    CGContextAddLineToPoint(ctx, ax + 3.0, ay + 0.4);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawQuitIconInContext:(CGContextRef)ctx center:(CGPoint)c color:(CGColorRef)color {
+    CGContextSaveGState(ctx);
+    CGContextSetStrokeColorWithColor(ctx, color);
+    CGContextSetLineWidth(ctx, 1.55);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+
+    CGFloat d = 3.9;
+    CGContextMoveToPoint(ctx, c.x - d, c.y - d);
+    CGContextAddLineToPoint(ctx, c.x + d, c.y + d);
+    CGContextMoveToPoint(ctx, c.x - d, c.y + d);
+    CGContextAddLineToPoint(ctx, c.x + d, c.y - d);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect bounds = self.bounds;
+    NSAppearance *app = self.effectiveAppearance ?: [NSAppearance currentDrawingAppearance];
+    BOOL isDark = [[app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
+                   isEqualToString:NSAppearanceNameDarkAqua];
+
+    CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+
+    // 1. Outer popover pill
+    CGPathRef outer = CGPathCreateWithRoundedRect(NSInsetRect(bounds, 0.5, 0.5), 11.0, 11.0, NULL);
+    CGContextSetRGBFillColor(ctx, isDark ? 0.145 : 0.975, isDark ? 0.145 : 0.975, isDark ? 0.157 : 0.985, 0.97);
+    CGContextAddPath(ctx, outer);
+    CGContextFillPath(ctx);
+
+    CGContextSetRGBStrokeColor(ctx, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.16 : 0.12);
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextAddPath(ctx, outer);
+    CGContextStrokePath(ctx);
+    CGPathRelease(outer);
+
+    // Subtle inner hairline rim on dark mode for crisp glass edge
+    if (isDark) {
+        CGPathRef innerRim = CGPathCreateWithRoundedRect(NSInsetRect(bounds, 1.5, 1.5), 10.0, 10.0, NULL);
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.05);
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextAddPath(ctx, innerRim);
+        CGContextStrokePath(ctx);
+        CGPathRelease(innerRim);
+    }
+
+    // 2. Recessed input well with focus / error ring
+    CGPathRef well = CGPathCreateWithRoundedRect(NSInsetRect(kFieldRect, 0.5, 0.5), 7.0, 7.0, NULL);
+    CGContextSetRGBFillColor(ctx, isDark ? 0.09 : 1.0, isDark ? 0.09 : 1.0, isDark ? 0.10 : 1.0, 0.98);
+    CGContextAddPath(ctx, well);
+    CGContextFillPath(ctx);
+
+    if (_errorFlash) {
+        CGContextSetRGBStrokeColor(ctx, 1.0, 0.27, 0.23, 0.95);
+        CGContextSetLineWidth(ctx, 1.5);
+    } else {
+        CGContextSetRGBStrokeColor(ctx, 0.04, 0.52, 1.0, isDark ? 0.65 : 0.55);
+        CGContextSetLineWidth(ctx, 1.25);
+    }
+    CGContextAddPath(ctx, well);
+    CGContextStrokePath(ctx);
+    CGPathRelease(well);
+
+    // 3. Input text / peek placeholder & static rounded caret
+    NSFont *textFont = [NSFont monospacedDigitSystemFontOfSize:13.0 weight:NSFontWeightMedium];
+    NSFont *phFont   = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightRegular];
+    CTFontRef ctText = (__bridge CTFontRef)textFont;
+    CTFontRef ctPh   = (__bridge CTFontRef)phFont;
+
+    CGColorRef fg     = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.96 : 0.90);
+    CGColorRef muted  = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.42 : 0.44);
+    CGColorRef accent = CGColorCreateSRGB(0.04, 0.52, 1.0, 0.95);
+
+    CGFloat textX = kFieldRect.origin.x + 9.0;
+    CGFloat textY = kFieldRect.origin.y + 8.5;
+    CGFloat caretX = textX - 1.0;
+
+    if (_len == 0) {
+        const char *ph = (_placeholder[0] != '\0') ? _placeholder : "5m, 1:30, +5";
+        [self drawText:ph atPoint:NSMakePoint(textX + 2.0, textY) font:ctPh color:muted outWidth:NULL];
+    } else {
+        CGFloat textW = 0.0;
+        [self drawText:_buf atPoint:NSMakePoint(textX, textY) font:ctText color:fg outWidth:&textW];
+        caretX = textX + ceil(textW) + 1.5;
+        CGFloat maxCaretX = NSMaxX(kFieldRect) - 7.0;
+        if (caretX > maxCaretX) caretX = maxCaretX;
+    }
+
+    CGPathRef caret = CGPathCreateWithRoundedRect(CGRectMake(caretX, kFieldRect.origin.y + 5.5, 1.6, 15.0), 0.8, 0.8, NULL);
+    if (_errorFlash) {
+        CGContextSetRGBFillColor(ctx, 1.0, 0.27, 0.23, 0.95);
+    } else {
+        CGContextSetFillColorWithColor(ctx, accent);
+    }
+    CGContextAddPath(ctx, caret);
+    CGContextFillPath(ctx);
+    CGPathRelease(caret);
+
+    // 4. Hover pills + vector Pause/Play, Reset & Quit icons
+    BOOL pauseEnabled = (_timerState == TimerVisualStateRunning || _timerState == TimerVisualStatePaused || _canReplay);
+    if (_hoveredHit == 1 && pauseEnabled) {
+        CGPathRef p = CGPathCreateWithRoundedRect(kPauseRect, 7.0, 7.0, NULL);
+        CGContextSetRGBFillColor(ctx, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.12 : 0.07);
+        CGContextAddPath(ctx, p);
+        CGContextFillPath(ctx);
+        CGPathRelease(p);
+    } else if (_hoveredHit == 2) {
+        CGPathRef p = CGPathCreateWithRoundedRect(kResetRect, 7.0, 7.0, NULL);
+        CGContextSetRGBFillColor(ctx, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.12 : 0.07);
+        CGContextAddPath(ctx, p);
+        CGContextFillPath(ctx);
+        CGPathRelease(p);
+    } else if (_hoveredHit == 3) {
+        CGPathRef p = CGPathCreateWithRoundedRect(kQuitRect, 7.0, 7.0, NULL);
+        CGContextSetRGBFillColor(ctx, 1.0, 0.27, 0.23, isDark ? 0.22 : 0.14);
+        CGContextAddPath(ctx, p);
+        CGContextFillPath(ctx);
+        CGPathRelease(p);
+    }
+
+    CGColorRef iconDim    = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.24 : 0.22);
+    CGColorRef iconNormal = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.62 : 0.55);
+    CGColorRef iconHover  = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.95 : 0.88);
+    CGColorRef iconRed    = CGColorCreateSRGB(1.0, isDark ? 0.271 : 0.231, isDark ? 0.227 : 0.188, 1.0);
+
+    CGPoint pauseCenter = CGPointMake(NSMidX(kPauseRect), NSMidY(kPauseRect));
+    CGColorRef pauseColor = !pauseEnabled ? iconDim : ((_hoveredHit == 1) ? iconHover : iconNormal);
+    if (_timerState == TimerVisualStateRunning) {
+        [self drawPauseIconInContext:ctx center:pauseCenter color:pauseColor];
+    } else {
+        [self drawPlayIconInContext:ctx center:pauseCenter color:pauseColor];
+    }
+
+    [self drawResetIconInContext:ctx
+                          center:CGPointMake(NSMidX(kResetRect), NSMidY(kResetRect))
+                           color:(_hoveredHit == 2) ? iconHover : iconNormal];
+    [self drawQuitIconInContext:ctx
+                         center:CGPointMake(NSMidX(kQuitRect), NSMidY(kQuitRect))
+                          color:(_hoveredHit == 3) ? iconRed : iconNormal];
+
+    // 5. Bottom 1-click preset pills (5m, 15m, 25m, 50m)
+    NSFont *presetFont = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+    CTFontRef ctPreset = (__bridge CTFontRef)presetFont;
+    CGFloat presetCapH = CTFontGetCapHeight(ctPreset);
+    CGColorRef presetFg = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.80 : 0.72);
+
+    for (int i = 0; i < kPresetCount; i++) {
+        NSRect pr = preset_rect_at(i);
+        BOOL hovered = (_hoveredHit == 10 + i);
+        CGPathRef pill = CGPathCreateWithRoundedRect(NSInsetRect(pr, 0.5, 0.5), 6.5, 6.5, NULL);
+
+        CGContextSetRGBFillColor(ctx,
+                                 isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                 hovered ? (isDark ? 0.15 : 0.10) : (isDark ? 0.06 : 0.04));
+        CGContextAddPath(ctx, pill);
+        CGContextFillPath(ctx);
+
+        CGContextSetRGBStrokeColor(ctx,
+                                   isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                   hovered ? (isDark ? 0.22 : 0.16) : (isDark ? 0.09 : 0.08));
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextAddPath(ctx, pill);
+        CGContextStrokePath(ctx);
+        CGPathRelease(pill);
+
+        CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, kPresetLabels[i], kCFStringEncodingASCII);
+        const void *keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+        const void *vals[2] = { ctPreset, hovered ? iconHover : presetFg };
+        CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2,
+                                                   &kCFTypeDictionaryKeyCallBacks,
+                                                   &kCFTypeDictionaryValueCallBacks);
+        CFAttributedStringRef astr = CFAttributedStringCreate(kCFAllocatorDefault, str, attrs);
+        CTLineRef line = CTLineCreateWithAttributedString(astr);
+        double tw = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        CGFloat lx = pr.origin.x + floor((pr.size.width - (CGFloat)tw) * 0.5);
+        CGFloat ly = pr.origin.y + floor((pr.size.height - presetCapH) * 0.5) + 0.5;
+        CGContextSetTextPosition(ctx, lx, ly);
+        CTLineDraw(line, ctx);
+        CFRelease(line);
+        CFRelease(astr);
+        CFRelease(attrs);
+        CFRelease(str);
+    }
+
+    CGColorRelease(presetFg);
+    CGColorRelease(fg);
+    CGColorRelease(muted);
+    CGColorRelease(accent);
+    CGColorRelease(iconDim);
+    CGColorRelease(iconNormal);
+    CGColorRelease(iconHover);
+    CGColorRelease(iconRed);
+}
+
+- (int)hitTestPoint:(NSPoint)p {
+    if (NSPointInRect(p, kPauseRect)) return 1;
+    if (NSPointInRect(p, kResetRect)) return 2;
+    if (NSPointInRect(p, kQuitRect)) return 3;
+    for (int i = 0; i < kPresetCount; i++) {
+        if (NSPointInRect(p, preset_rect_at(i))) return 10 + i;
+    }
+    return 0;
+}
+
+- (void)updateHoverForEvent:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    int next = [self hitTestPoint:p];
+    if (next != _hoveredHit) {
+        _hoveredHit = next;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    [self updateHoverForEvent:event];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    [self updateHoverForEvent:event];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    if (_hoveredHit != 0) {
+        _hoveredHit = 0;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)keyDown:(NSEvent *)event {
+    unsigned short code = event.keyCode;
+    NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+
+    if (code == 53) { // Esc
+        [self.delegate inputViewDidCancel];
+        return;
+    }
+    if (code == 36 || code == 76) { // Return / Keypad Enter
+        [self.delegate inputViewDidSubmitText:_buf];
+        return;
+    }
+    if (code == 51) { // Backspace
+        if (_len > 0) {
+            _buf[--_len] = '\0';
+            _errorFlash = NO;
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
+
+    NSString *chars = event.charactersIgnoringModifiers;
+    if (chars.length == 0) return;
+    unichar ch = [chars characterAtIndex:0];
+
+    if (mods & NSEventModifierFlagCommand) {
+        if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
+        if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
+        if (ch == 'w' || ch == 'W') { [self.delegate inputViewDidCancel]; return; }
+        return;
+    }
+
+    if (_len == 0) {
+        if (ch == ' ') { [self.delegate inputViewDidTogglePause]; return; }
+        if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
+        if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
+        if (ch == '+') {
+            _buf[_len++] = '+';
+            _buf[_len] = '\0';
+            _errorFlash = NO;
+            [self setNeedsDisplay:YES];
+            return;
+        }
+    }
+
+    if (_len < 15 &&
+        ((ch >= '0' && ch <= '9') || ch == ':' || ch == '.' ||
+         ch == 's' || ch == 'S' || ch == 'm' || ch == 'M' || ch == 'h' || ch == 'H')) {
+        _buf[_len++] = (char)tolower((int)ch);
+        _buf[_len] = '\0';
+        _errorFlash = NO;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    int hit = [self hitTestPoint:p];
+    if (hit == 1) {
+        [self.delegate inputViewDidTogglePause];
+    } else if (hit == 2) {
+        [self.delegate inputViewDidRequestReset];
+    } else if (hit == 3) {
+        [self.delegate inputViewDidRequestQuit];
+    } else if (hit >= 10 && hit < 10 + kPresetCount) {
+        [self.delegate inputViewDidSubmitSeconds:kPresetSeconds[hit - 10]];
+    }
+}
+
+@end
+
+// -----------------------------------------------------------------------------
+// AppDelegate: adaptive one-shot dispatch timer + ephemeral panel lifecycle
+// -----------------------------------------------------------------------------
+
+@interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, InputViewDelegate>
+@end
+
+@implementation AppDelegate {
+    NSStatusItem *_statusItem;
+    TimerDisplayView *_displayView;
+    KeyPanel *_panel;
+    id _globalClickMonitor;
+    BOOL _panelBecameKey;
+    dispatch_source_t _timer;
+    NSTimeInterval _endUptime;
+    NSTimeInterval _pausedRemaining;
+    int _lastDurationSeconds;
+    TimerVisualState _state;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:48.0];
+    NSStatusBarButton *btn = _statusItem.button;
+    btn.title = @"";
+    btn.target = self;
+    btn.action = @selector(handleStatusItemClick:);
+    [btn sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown];
+
+    _displayView = [[TimerDisplayView alloc] initWithFrame:btn.bounds];
+    _displayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [btn addSubview:_displayView];
+    _state = TimerVisualStateIdle;
+    [_displayView setDisplayText:"00:00" length:5 isRed:NO];
+
+    // Return fragmented AppKit startup heap pages to the OS after launch settles
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        malloc_zone_pressure_relief(NULL, 0);
+    });
+}
+
+- (void)handleStatusItemClick:(id)sender {
+    NSEvent *ev = [NSApp currentEvent];
+    BOOL isQuick = ev && (ev.type == NSEventTypeRightMouseDown ||
+                          ev.type == NSEventTypeRightMouseUp ||
+                          (ev.modifierFlags & NSEventModifierFlagOption));
+    if (isQuick) {
+        [self closeInputPanel];
+        if (_state == TimerVisualStateRunning || _state == TimerVisualStatePaused) {
+            [self togglePauseResume];
+        } else if (_state == TimerVisualStateFinished) {
+            [self resetToIdle];
+        } else {
+            [self toggleInputPanel:sender];
+        }
+        return;
+    }
+    [self toggleInputPanel:sender];
+}
+
+- (void)toggleInputPanel:(id)sender {
+    if (_panel) {
+        [self closeInputPanel];
+        return;
+    }
+
+    NSStatusBarButton *btn = _statusItem.button;
+    NSPoint mouse = [NSEvent mouseLocation];
+
+    NSScreen *screen = nil;
+    for (NSScreen *s in [NSScreen screens]) {
+        if (NSPointInRect(mouse, s.frame)) {
+            screen = s;
+            break;
+        }
+    }
+    if (!screen) screen = btn.window.screen ?: [NSScreen mainScreen];
+
+    NSRect vf = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 875);
+    CGFloat w = 232.0, h = 72.0;
+
+    NSRect btnScreenRect = btn.window ? [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
+    CGFloat x, y;
+    if (btnScreenRect.size.width > 0 && btnScreenRect.origin.y >= NSMaxY(vf) - 40.0) {
+        x = NSMidX(btnScreenRect) - w * 0.5;
+        y = NSMinY(btnScreenRect) - h - 4.0;
+    } else {
+        x = mouse.x - w * 0.5;
+        y = NSMaxY(vf) - h - 4.0;
+    }
+
+    if (x + w > NSMaxX(vf) - 4.0) x = NSMaxX(vf) - w - 4.0;
+    if (x < vf.origin.x + 4.0) x = vf.origin.x + 4.0;
+    if (y + h > NSMaxY(vf) - 2.0) y = NSMaxY(vf) - h - 2.0;
+    if (y < vf.origin.y + 4.0) y = vf.origin.y + 4.0;
+
+    KeyPanel *panel = [[KeyPanel alloc] initWithContentRect:NSMakeRect(x, y, w, h)
+                                                  styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    panel.level = NSPopUpMenuWindowLevel;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient;
+    panel.hidesOnDeactivate = NO;
+    panel.becomesKeyOnlyIfNeeded = NO;
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = YES;
+    panel.acceptsMouseMovedEvents = YES;
+    panel.releasedWhenClosed = NO;
+
+    char peek[32] = "";
+    if (_state == TimerVisualStateRunning) {
+        int remSec = (int)ceil(MAX(0.0, _endUptime - [NSProcessInfo processInfo].systemUptime));
+        format_exact_peek(remSec, "left", peek);
+    } else if (_state == TimerVisualStatePaused) {
+        int remSec = (int)ceil(MAX(0.0, _pausedRemaining));
+        format_exact_peek(remSec, "paused", peek);
+    }
+
+    InputView *iv = [[InputView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    iv.delegate = self;
+    [iv configurePlaceholder:peek state:_state canReplay:(_lastDurationSeconds > 0)];
+    panel.contentView = iv;
+
+    _panel = panel;
+    _panelBecameKey = NO;
+    panel.delegate = self;
+
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [NSApp activateIgnoringOtherApps:YES];
+    #pragma clang diagnostic pop
+    [panel orderFrontRegardless];
+    [panel makeKeyAndOrderFront:nil];
+    [panel makeFirstResponder:iv];
+
+    __weak AppDelegate *weakSelf = self;
+    _globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
+                                                                 handler:^(NSEvent *e) {
+        [weakSelf closeInputPanel];
+    }];
+}
+
+- (void)closeInputPanel {
+    if (!_panel) return;
+    if (_globalClickMonitor) {
+        [NSEvent removeMonitor:_globalClickMonitor];
+        _globalClickMonitor = nil;
+    }
+    KeyPanel *p = _panel;
+    _panel = nil;
+    _panelBecameKey = NO;
+    p.delegate = nil;
+    [p orderOut:nil];
+    p.contentView = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        malloc_zone_pressure_relief(NULL, 0);
+    });
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    _panelBecameKey = YES;
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    if (_panelBecameKey) {
+        [self closeInputPanel];
+    }
+}
+
+- (void)inputViewDidSubmitText:(const char *)text {
+    if (text && text[0] == '+') {
+        int addSec = parse_time_seconds(text + 1);
+        if (addSec <= 0) {
+            NSBeep();
+            if ([_panel.contentView isKindOfClass:[InputView class]]) {
+                [(InputView *)_panel.contentView flashError];
+            }
+            return;
+        }
+        [self closeInputPanel];
+        [self extendTimerBySeconds:addSec];
+        return;
+    }
+
+    int seconds = parse_time_seconds(text);
+    if (seconds <= 0) {
+        NSBeep();
+        if ([_panel.contentView isKindOfClass:[InputView class]]) {
+            [(InputView *)_panel.contentView flashError];
+        }
+        return;
+    }
+    [self closeInputPanel];
+    [self startTimerWithSeconds:seconds];
+}
+
+- (void)inputViewDidSubmitSeconds:(int)seconds {
+    [self closeInputPanel];
+    [self startTimerWithSeconds:seconds];
+}
+
+- (void)inputViewDidTogglePause {
+    [self closeInputPanel];
+    [self togglePauseResume];
+}
+
+- (void)inputViewDidRequestReset {
+    [self closeInputPanel];
+    [self resetToIdle];
+}
+
+- (void)inputViewDidRequestQuit {
+    [self closeInputPanel];
+    [self stopTimer];
+    [NSApp terminate:nil];
+}
+
+- (void)inputViewDidCancel {
+    [self closeInputPanel];
+}
+
+- (void)resetToIdle {
+    [self stopTimer];
+    _state = TimerVisualStateIdle;
+    _pausedRemaining = 0;
+    [_displayView setPausedDimmed:NO];
+    if (_statusItem.length != 48.0) _statusItem.length = 48.0;
+    [_displayView setDisplayText:"00:00" length:5 isRed:NO];
+}
+
+- (void)togglePauseResume {
+    if (_state == TimerVisualStateRunning) {
+        double rem = _endUptime - [NSProcessInfo processInfo].systemUptime;
+        if (rem <= 0.05) {
+            [self updateAndSchedule];
+            return;
+        }
+        [self stopTimer];
+        _pausedRemaining = rem;
+        _state = TimerVisualStatePaused;
+        [_displayView setPausedDimmed:YES];
+    } else if (_state == TimerVisualStatePaused) {
+        _endUptime = [NSProcessInfo processInfo].systemUptime + _pausedRemaining;
+        _pausedRemaining = 0;
+        _state = TimerVisualStateRunning;
+        [_displayView setPausedDimmed:NO];
+        [self updateAndSchedule];
+    } else if (_lastDurationSeconds > 0) {
+        [self startTimerWithSeconds:_lastDurationSeconds];
+    }
+}
+
+- (void)extendTimerBySeconds:(int)addSec {
+    if (_state == TimerVisualStateRunning) {
+        _endUptime += (NSTimeInterval)addSec;
+        [self updateAndSchedule];
+    } else if (_state == TimerVisualStatePaused) {
+        _pausedRemaining += (NSTimeInterval)addSec;
+        int remSec = (int)ceil(_pausedRemaining - 0.05);
+        char text[8];
+        int len = format_adaptive_time(remSec, text);
+        CGFloat targetWidth = (len >= 6) ? 62.0 : 48.0;
+        if (_statusItem.length != targetWidth) _statusItem.length = targetWidth;
+        [_displayView setDisplayText:text length:len isRed:NO];
+    } else {
+        [self startTimerWithSeconds:addSec];
+    }
+}
+
+- (void)startTimerWithSeconds:(int)seconds {
+    [self stopTimer];
+    _lastDurationSeconds = seconds;
+    _pausedRemaining = 0;
+    _endUptime = [NSProcessInfo processInfo].systemUptime + (NSTimeInterval)seconds;
+    _state = TimerVisualStateRunning;
+    [_displayView setPausedDimmed:NO];
+    [self updateAndSchedule];
+}
+
+- (void)stopTimer {
+    if (_timer) {
+        dispatch_source_cancel(_timer);
+        _timer = nil;
+    }
+}
+
+- (void)updateAndSchedule {
+    if (_state != TimerVisualStateRunning) return;
+
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    double rem = _endUptime - now;
+    if (rem <= 0.05) {
+        [self stopTimer];
+        _state = TimerVisualStateFinished;
+        [_displayView setPausedDimmed:NO];
+        if (_statusItem.length != 48.0) _statusItem.length = 48.0;
+        [_displayView setDisplayText:"00:00" length:5 isRed:YES];
+        return;
+    }
+
+    int remSec = (int)ceil(rem - 0.05);
+    char text[8];
+    int len = format_adaptive_time(remSec, text);
+
+    CGFloat targetWidth = (len >= 6) ? 62.0 : 48.0;
+    if (_statusItem.length != targetWidth) {
+        _statusItem.length = targetWidth;
+    }
+    [_displayView setDisplayText:text length:len isRed:NO];
+
+    double nextBoundarySec;
+    if (remSec > 60) {
+        int mins = (remSec + 59) / 60;
+        nextBoundarySec = (double)((mins - 1) * 60);
+    } else {
+        nextBoundarySec = (double)(remSec - 1);
+    }
+
+    double delay = rem - nextBoundarySec;
+    if (delay < 0.05) delay = 0.05;
+
+    uint64_t delayNs = (uint64_t)(delay * (double)NSEC_PER_SEC);
+    uint64_t leewayNs = (delay >= 5.0) ? (500ULL * NSEC_PER_MSEC) : (100ULL * NSEC_PER_MSEC);
+
+    if (!_timer) {
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        __weak AppDelegate *weakSelf = self;
+        dispatch_source_set_event_handler(t, ^{
+            [weakSelf updateAndSchedule];
+        });
+        _timer = t;
+        dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+        dispatch_resume(t);
+    } else {
+        dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayNs), DISPATCH_TIME_FOREVER, leewayNs);
+    }
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        AppDelegate *delegate = [[AppDelegate alloc] init];
+        app.delegate = delegate;
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [app run];
+    }
+    return 0;
+}

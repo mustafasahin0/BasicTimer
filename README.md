@@ -1,0 +1,86 @@
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="BasicTimer App Icon" />
+</p>
+
+<h1 align="center">BasicTimer</h1>
+
+<p align="center">
+  An ultra-minimal, near-zero-resource native macOS menubar countdown timer.<br/>
+  Pure Objective-C · 13 MB physical footprint · 0.0% idle CPU · Zero dependencies.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.0-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://mustafasahin0.github.io/BasicTimer/"><strong>Live Website &amp; Interactive Demo</strong></a>
+</p>
+
+<p align="center">
+  <img src="docs/preview.png" width="760" alt="BasicTimer menubar popover, countdown, and red finish alert preview" />
+</p>
+
+---
+
+## Why BasicTimer?
+
+Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or poll at 1–60 Hz. **BasicTimer** is a single-file native Objective-C app engineered to sit right at the native macOS floor:
+
+| Metric | BasicTimer | Typical Native / Electron Timer |
+| :--- | :---: | :---: |
+| **Physical Memory (`footprint`)** | **13 MB** (`~0.1%` RAM) | 30 – 250+ MB |
+| **CPU (Idle & > 1 min left)** | **0.0%** | 0.2% – 3.0% |
+| **Universal Binary Size** | **170 KB** (`arm64` + `x86_64`) | 5 – 150 MB |
+| **Third-Party Dependencies** | **0** | Many |
+| **Dock Icon / Background Daemons** | **None** (`LSUIElement`) | Often present |
+
+### How It Stays Ultra-Light
+- **Direct `CALayer` Glyph-Atlas Renderer**: Pre-renders digits once into a ~46 KB Retina sprite sheet and updates only changed `CALayer.contentsRect` slots—bypassing AppKit Auto Layout, `FBSScene` IPC, and per-second `NSStatusBarButtonCell` CoreText redraws.
+- **Adaptive One-Shot Wakeups**: Uses a single monotonic `dispatch_source_t` firing **once per minute** while > 1 minute remains (`25m`, `1h30m`), automatically switching to **1-second ticks** (`01:00` → `00:01`) for the final minute, and cancelling completely at `00:00` or when paused.
+- **Ephemeral Zero-TextKit Popover**: No `NSMenu`, no `NSTextField`, no TextKit/Spellcheck/ICU/SwiftUI overhead. The input pill is drawn with pure CoreGraphics and **deallocated immediately** on close, followed by `malloc_zone_pressure_relief`.
+
+---
+
+## Features
+
+- **Menubar-only**: Click `00:00`, enter a duration, press **Enter**.
+- **Flexible time formats**: `5` (5 min), `0.5` (30 sec), `45s`, `2m`, `1h`, `1:30`, `1:05:00`, or `+5` / `+30s` to extend a running timer.
+- **1-click study/work presets**: `5m` · `15m` · `25m` · `50m` (Pomodoro & 50/10 deep work).
+- **Exact `MM:SS` peek**: Click the menubar while in minute mode (`25m`) to see exact time remaining (`24:17 left`).
+- **Pause / Resume**: Press `Space`, click the inline `⏸`/`▶` button, or **Right-click / Option-click** the menubar timer (dims digits and drops CPU to `0.0%`).
+- **Finish alert**: At `00:00`, turns into a crisp Apple `systemRed` pill with 5 smooth GPU-composited pulses, then stays solid red until dismissed (Right-click to dismiss immediately).
+- **Keyboard shortcuts**: `Enter` start · `Space` pause/resume · `r` / `⌘R` reset · `q` / `⌘Q` quit · `Esc` close.
+
+---
+
+## Installation
+
+### Option 1: Download Release DMG
+1. Download [`BasicTimer-1.0.0-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.0.0-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
+2. Open the DMG and drag **BasicTimer** into **Applications**.
+3. **First launch (unsigned open-source build)**: macOS Gatekeeper may warn on first open because this free project is ad-hoc signed rather than notarized with a paid Apple Developer account. Either:
+   - **Right-click** `BasicTimer.app` → **Open** → **Open**, *or*
+   - Run once in Terminal:
+     ```bash
+     xattr -cr /Applications/BasicTimer.app
+     ```
+
+### Option 2: Build from Source (macOS 13+, Xcode Command Line Tools)
+```bash
+git clone https://github.com/mustafasahin0/BasicTimer.git
+cd BasicTimer
+make install
+open /Applications/BasicTimer.app
+```
+
+Other Make targets:
+- `make` — build native architecture `BasicTimer.app`
+- `make universal` — build Universal Binary (`arm64` + `x86_64`) `BasicTimer.app`
+- `make icon` — regenerate `Resources/AppIcon.icns` & `docs/icon.png` from `scripts/make_icon.m`
+- `make dmg` — build `dist/BasicTimer-1.0.0-universal.dmg`
+- `make clean` — remove build artifacts
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

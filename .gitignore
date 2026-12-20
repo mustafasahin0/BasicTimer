@@ -1,0 +1,5 @@
+BasicTimer.app/
+dist/
+*.dmg
+*.o
+.DS_Store

@@ -217,6 +217,125 @@ static void test_update_semver_and_headers(void) {
     EXPECT_FALSE(extract_github_release_tag(httpHdr, tag));
 }
 
+static void test_input_preview(void) {
+    char out[64];
+
+    // Regular durations
+    EXPECT_TRUE(format_input_preview("0.5", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "Starts 30s");
+    EXPECT_TRUE(format_input_preview("1h30", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "Starts 1h 30m");
+    EXPECT_TRUE(format_input_preview("1m30", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "Starts 1m 30s");
+
+    // Target clock times (today vs tomorrow)
+    EXPECT_TRUE(format_input_preview("@14:30", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "Starts 30m countdown");
+    EXPECT_TRUE(format_input_preview("@9", TimerVisualStateIdle, 0, NO, 20, 0, 0, out));
+    EXPECT_EQ_STR(out, "Starts 13h (tomorrow)");
+    EXPECT_TRUE(format_input_preview("@0:30", TimerVisualStateIdle, 0, NO, 23, 30, 0, out));
+    EXPECT_EQ_STR(out, "Starts 1h (tomorrow)");
+    EXPECT_FALSE(format_input_preview("@14:", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+
+    // + / - adjustments while running, paused, finishing now, or idle
+    EXPECT_TRUE(format_input_preview("+5", TimerVisualStateRunning, 600, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "\xE2\x86\x92 15:00 left");
+    EXPECT_TRUE(format_input_preview("-5", TimerVisualStatePaused, 600, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "\xE2\x86\x92 05:00 paused");
+    EXPECT_TRUE(format_input_preview("-15", TimerVisualStateRunning, 600, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "\xE2\x86\x92 Finishes immediately");
+    EXPECT_TRUE(format_input_preview("+5", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "Starts 5m");
+    EXPECT_TRUE(format_input_preview("-5", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "No active timer to trim");
+
+    // Preset editing preview
+    EXPECT_TRUE(format_input_preview("45m", TimerVisualStateIdle, 0, YES, 14, 0, 0, out));
+    EXPECT_EQ_STR(out, "Save 45m \xC2\xB7 Enter / Esc");
+    EXPECT_FALSE(format_input_preview("@14:30", TimerVisualStateIdle, 0, YES, 14, 0, 0, out));
+    EXPECT_FALSE(format_input_preview("", TimerVisualStateIdle, 0, NO, 14, 0, 0, out));
+}
+
+static void test_sanitize_pasted_input(void) {
+    char out[16];
+    EXPECT_EQ_INT(sanitize_pasted_input("  25m  \nsecond line", NO, out), 3);
+    EXPECT_EQ_STR(out, "25m");
+    EXPECT_EQ_INT(sanitize_pasted_input(" @2:30 PM ", NO, out), 8);
+    EXPECT_EQ_STR(out, "@2:30 pm");
+    EXPECT_EQ_INT(sanitize_pasted_input("+5m", NO, out), 3);
+    EXPECT_EQ_STR(out, "+5m");
+    EXPECT_EQ_INT(sanitize_pasted_input("1H 30M", YES, out), 6);
+    EXPECT_EQ_STR(out, "1h 30m");
+
+    // Rejections (non-timer text, target/sign in preset mode, >15 chars)
+    EXPECT_EQ_INT(sanitize_pasted_input("https://example.com", NO, out), 0);
+    EXPECT_EQ_INT(sanitize_pasted_input("hello world", NO, out), 0);
+    EXPECT_EQ_INT(sanitize_pasted_input("@14:30", YES, out), 0);
+    EXPECT_EQ_INT(sanitize_pasted_input("+5m", YES, out), 0);
+    EXPECT_EQ_INT(sanitize_pasted_input("1234567890123456", NO, out), 0);
+    EXPECT_EQ_INT(sanitize_pasted_input("   \n\t", NO, out), 0);
+}
+
+static void test_url_commands(void) {
+    BasicTimerURLAction act = BTURLActionNone;
+    int val = 0;
+
+    // Bare shorthand forms
+    EXPECT_TRUE(parse_url_command("basictimer://25m", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 1500);
+    EXPECT_TRUE(parse_url_command("BASICTIMER://1:30", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 90);
+    EXPECT_TRUE(parse_url_command("basictimer://@14:30", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 1800);
+    EXPECT_TRUE(parse_url_command("basictimer://%402%3A30pm", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 1800);
+    EXPECT_TRUE(parse_url_command("basictimer://+5", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionAdjust); EXPECT_EQ_INT(val, 300);
+    EXPECT_TRUE(parse_url_command("basictimer://-2m", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionAdjust); EXPECT_EQ_INT(val, -120);
+
+    // Explicit start & adjust forms (query + subpath + percent encoding)
+    EXPECT_TRUE(parse_url_command("basictimer://start?d=1h%2030m", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 5400);
+    EXPECT_TRUE(parse_url_command("basictimer://start?time=@15:00", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 3600);
+    EXPECT_TRUE(parse_url_command("basictimer://start/45s", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionStart); EXPECT_EQ_INT(val, 45);
+    EXPECT_TRUE(parse_url_command("basictimer://adjust?d=+10m", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionAdjust); EXPECT_EQ_INT(val, 600);
+    EXPECT_TRUE(parse_url_command("basictimer://adjust/-30s", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionAdjust); EXPECT_EQ_INT(val, -30);
+
+    // Control actions
+    EXPECT_TRUE(parse_url_command("basictimer://pause", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionPause);
+    EXPECT_TRUE(parse_url_command("basictimer://resume", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionResume);
+    EXPECT_TRUE(parse_url_command("basictimer://toggle", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionToggle);
+    EXPECT_TRUE(parse_url_command("basictimer://reset", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionReset);
+    EXPECT_TRUE(parse_url_command("basictimer://open", 14, 0, 0, &act, &val));
+    EXPECT_EQ_INT(act, BTURLActionOpen);
+
+    // Strict security & validation rejections
+    EXPECT_FALSE(parse_url_command("basictimer://quit", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("https://github.com/mustafasahin0/BasicTimer", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("basictimer://", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("basictimer://start?d=5m%00", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("basictimer://start?d=100h", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("basictimer://pause/extra", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("basictimer://25m?extra=1", 14, 0, 0, &act, &val));
+}
+
+static void test_lock_path(void) {
+    char lockPath[320];
+    build_lock_path(lockPath, sizeof(lockPath));
+    EXPECT_TRUE(lockPath[0] == '/');
+    EXPECT_TRUE(strstr(lockPath, "basictimer") != NULL);
+    EXPECT_TRUE(strstr(lockPath, ".lock") != NULL);
+}
+
 int main(void) {
     test_parse_time_seconds();
     test_target_time_parsing();
@@ -224,6 +343,10 @@ int main(void) {
     test_format_adaptive_time();
     test_presets();
     test_update_semver_and_headers();
+    test_input_preview();
+    test_sanitize_pasted_input();
+    test_url_commands();
+    test_lock_path();
 
     if (gFailures > 0) {
         fprintf(stderr, "BasicTimer tests FAILED (%d failures)\n", gFailures);

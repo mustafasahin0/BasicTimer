@@ -258,7 +258,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CTFontRef fFont = (__bridge CTFontRef)[NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     CGColorRef fMuted = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.34);
     CGColorRef fGreen = CGColorCreateSRGB(0.19, 0.82, 0.35, 0.85);
-    draw_str(ctx, "v1.3.0", 9.0, 9.0, fFont, fMuted, NULL);
+    draw_str(ctx, "v1.4.0", 9.0, 9.0, fFont, fMuted, NULL);
     const char *upd = "Up to date";
     CGFloat uw = measure_str(upd, fFont);
     draw_str(ctx, upd, 223.0 - ceil(uw), 9.0, fFont, fGreen, NULL);
@@ -329,7 +329,7 @@ int main(int argc, const char *argv[]) {
         draw_rounded_card(ctx, brCard, 14.0);
         draw_menubar(ctx, brCard, "00:00", YES, NO, -1.0, NULL);
         draw_str(ctx, "Pulsing Red 00:00 Finish Alert", brCard.origin.x + 18.0, brCard.origin.y + 40.0, capBold, fgMain, NULL);
-        draw_str(ctx, "5 smooth GPU pulses, then solid red pill", brCard.origin.x + 18.0, brCard.origin.y + 20.0, capSub, fgMute, NULL);
+        draw_str(ctx, "5 GPU pulses, solid red \xE2\x80\x94 click to dismiss", brCard.origin.x + 18.0, brCard.origin.y + 20.0, capSub, fgMute, NULL);
 
         CGColorRelease(fgMain);
         CGColorRelease(fgMute);

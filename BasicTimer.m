@@ -154,6 +154,32 @@ static const char kDefaultPlaceholder[] = "5m, 1h30, @14:30";
 static const int kPresetCount = 4;
 static const int kDefaultPresetSeconds[4] = { 300, 900, 1500, 3000 };
 
+typedef NS_ENUM(int, TimerVisualState) {
+    TimerVisualStateIdle = 0,
+    TimerVisualStateRunning = 1,
+    TimerVisualStatePaused = 2,
+    TimerVisualStateFinished = 3,
+};
+
+typedef NS_ENUM(int, UpdateCheckState) {
+    UpdateCheckStateIdle = 0,
+    UpdateCheckStateChecking = 1,
+    UpdateCheckStateUpToDate = 2,
+    UpdateCheckStateAvailable = 3,
+    UpdateCheckStateOffline = 4,
+};
+
+typedef NS_ENUM(int, BasicTimerURLAction) {
+    BTURLActionNone = 0,
+    BTURLActionStart = 1,
+    BTURLActionAdjust = 2,
+    BTURLActionPause = 3,
+    BTURLActionResume = 4,
+    BTURLActionToggle = 5,
+    BTURLActionReset = 6,
+    BTURLActionOpen = 7,
+};
+
 static int glyph_index_for_char(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c == ':') return 10;
@@ -493,6 +519,333 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
         snprintf(out, 32, "%d:%02d:%02d %s", h, m, s, suffix);
     } else {
         snprintf(out, 32, "%02d:%02d %s", m, s, suffix);
+    }
+}
+
+static void format_human_duration(int sec, char out[24]) {
+    if (sec <= 0) {
+        strlcpy(out, "0s", 24);
+        return;
+    }
+    if (sec < 60) {
+        snprintf(out, 24, "%ds", sec);
+        return;
+    }
+    if (sec < 3600) {
+        int m = sec / 60;
+        int s = sec % 60;
+        if (s == 0) snprintf(out, 24, "%dm", m);
+        else snprintf(out, 24, "%dm %ds", m, s);
+        return;
+    }
+    int h = sec / 3600;
+    int m = (sec % 3600) / 60;
+    int s = sec % 60;
+    if (s > 0) snprintf(out, 24, "%dh %dm %ds", h, m, s);
+    else if (m > 0) snprintf(out, 24, "%dh %dm", h, m);
+    else snprintf(out, 24, "%dh", h);
+}
+
+static BOOL format_input_preview(const char *buf,
+                                 int timerState,
+                                 int curRemSec,
+                                 BOOL editingPreset,
+                                 int nowHour,
+                                 int nowMin,
+                                 int nowSec,
+                                 char out[64]) {
+    if (!out) return NO;
+    out[0] = '\0';
+    if (!buf || !buf[0]) return NO;
+
+    if (editingPreset) {
+        int sec = parse_time_seconds(buf);
+        if (sec <= 0) return NO;
+        char dur[24];
+        format_human_duration(sec, dur);
+        snprintf(out, 64, "Save %s \xC2\xB7 Enter / Esc", dur);
+        return YES;
+    }
+
+    if (buf[0] == '@') {
+        int delta = parse_target_time_seconds(buf, nowHour, nowMin, nowSec);
+        if (delta <= 0) return NO;
+        int nowTotal = nowHour * 3600 + nowMin * 60 + nowSec;
+        BOOL tomorrow = (nowTotal + delta >= 86400);
+        char dur[24];
+        format_human_duration(delta, dur);
+        if (tomorrow) {
+            snprintf(out, 64, "Starts %s (tomorrow)", dur);
+        } else {
+            snprintf(out, 64, "Starts %s countdown", dur);
+        }
+        return YES;
+    }
+
+    if (buf[0] == '+' || buf[0] == '-') {
+        int sign = (buf[0] == '-') ? -1 : 1;
+        int delta = parse_time_seconds(buf + 1);
+        if (delta <= 0) return NO;
+        if (timerState == TimerVisualStateRunning || timerState == TimerVisualStatePaused) {
+            long long nextSec = (long long)curRemSec + (long long)sign * (long long)delta;
+            if (nextSec <= 0) {
+                strlcpy(out, "\xE2\x86\x92 Finishes immediately", 64);
+                return YES;
+            }
+            if (nextSec > kMaxTimerSeconds) nextSec = kMaxTimerSeconds;
+            char peek[32];
+            format_exact_peek((int)nextSec,
+                              (timerState == TimerVisualStatePaused) ? "paused" : "left",
+                              peek);
+            snprintf(out, 64, "\xE2\x86\x92 %s", peek);
+            return YES;
+        }
+        if (sign > 0) {
+            char dur[24];
+            format_human_duration(delta, dur);
+            snprintf(out, 64, "Starts %s", dur);
+            return YES;
+        }
+        strlcpy(out, "No active timer to trim", 64);
+        return YES;
+    }
+
+    int sec = parse_time_seconds(buf);
+    if (sec <= 0) return NO;
+    char dur[24];
+    format_human_duration(sec, dur);
+    snprintf(out, 64, "Starts %s", dur);
+    return YES;
+}
+
+static int sanitize_pasted_input(const char *raw, BOOL editingPreset, char out[16]) {
+    if (!out) return 0;
+    out[0] = '\0';
+    if (!raw) return 0;
+
+    const char *p = raw;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p == '\0') return 0;
+
+    const char *end = p;
+    while (*end && *end != '\r' && *end != '\n') end++;
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    if (end == p || (size_t)(end - p) > 15) return 0;
+
+    BOOL isTarget = (!editingPreset && *p == '@');
+    BOOL isSigned = (!editingPreset && (*p == '+' || *p == '-'));
+
+    int len = 0;
+    for (const char *q = p; q < end; q++) {
+        unsigned char uc = (unsigned char)*q;
+        if (uc > 127) return 0;
+        char c = (char)tolower(uc);
+        BOOL allow = NO;
+        if (q == p && (isTarget || isSigned)) {
+            allow = YES;
+        } else if (isTarget) {
+            allow = ((c >= '0' && c <= '9') || c == ':' || c == ' ' ||
+                     c == 'a' || c == 'p' || c == 'm');
+        } else {
+            allow = ((c >= '0' && c <= '9') || c == ':' || c == '.' || c == ' ' ||
+                     c == 's' || c == 'm' || c == 'h');
+        }
+        if (!allow) return 0;
+        out[len++] = c;
+    }
+    out[len] = '\0';
+    return len;
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static BOOL percent_decode_strict(const char *src, size_t srcLen, char *dst, size_t dstCap) {
+    if (!src || !dst || dstCap == 0) return NO;
+    size_t outLen = 0;
+    for (size_t i = 0; i < srcLen; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch == '%') {
+            if (i + 2 >= srcLen) return NO;
+            int hi = hex_nibble(src[i + 1]);
+            int lo = hex_nibble(src[i + 2]);
+            if (hi < 0 || lo < 0) return NO;
+            ch = (unsigned char)((hi << 4) | lo);
+            i += 2;
+        }
+        if (ch < 0x20 || ch >= 0x7F) return NO;
+        if (outLen + 1 >= dstCap) return NO;
+        dst[outLen++] = (char)ch;
+    }
+    dst[outLen] = '\0';
+    return YES;
+}
+
+static BOOL extract_query_param(const char *query, size_t queryLen,
+                                const char *key, char *out, size_t outCap) {
+    if (!query || queryLen == 0 || !key || !out || outCap == 0) return NO;
+    size_t keyLen = strlen(key);
+    const char *p = query;
+    const char *end = query + queryLen;
+    while (p < end) {
+        const char *amp = memchr(p, '&', (size_t)(end - p));
+        const char *segEnd = amp ? amp : end;
+        const char *eq = memchr(p, '=', (size_t)(segEnd - p));
+        if (eq && (size_t)(eq - p) == keyLen && strncasecmp(p, key, keyLen) == 0) {
+            const char *valStart = eq + 1;
+            return percent_decode_strict(valStart, (size_t)(segEnd - valStart), out, outCap);
+        }
+        if (!amp) break;
+        p = amp + 1;
+    }
+    return NO;
+}
+
+static BOOL parse_url_command(const char *urlStr,
+                              int nowHour, int nowMin, int nowSec,
+                              BasicTimerURLAction *outAction,
+                              int *outValue) {
+    if (outAction) *outAction = BTURLActionNone;
+    if (outValue) *outValue = 0;
+    if (!urlStr) return NO;
+
+    while (*urlStr && isspace((unsigned char)*urlStr)) urlStr++;
+    if (strncasecmp(urlStr, "basictimer://", 13) != 0) return NO;
+
+    const char *rest = urlStr + 13;
+    while (*rest == '/') rest++;
+    if (*rest == '\0') return NO;
+
+    const char *hash = strchr(rest, '#');
+    const char *limit = hash ? hash : (rest + strlen(rest));
+    while (limit > rest && isspace((unsigned char)limit[-1])) limit--;
+
+    const char *qmark = memchr(rest, '?', (size_t)(limit - rest));
+    const char *headEnd = qmark ? qmark : limit;
+    const char *query = qmark ? (qmark + 1) : NULL;
+    size_t queryLen = qmark ? (size_t)(limit - query) : 0;
+
+    while (headEnd > rest && headEnd[-1] == '/') headEnd--;
+    if (headEnd == rest) return NO;
+
+    const char *slash = memchr(rest, '/', (size_t)(headEnd - rest));
+    const char *cmdEnd = slash ? slash : headEnd;
+    const char *subStart = slash ? (slash + 1) : NULL;
+    size_t subLen = slash ? (size_t)(headEnd - subStart) : 0;
+
+    char cmd[64];
+    if (!percent_decode_strict(rest, (size_t)(cmdEnd - rest), cmd, sizeof(cmd))) return NO;
+
+    if (strcasecmp(cmd, "pause") == 0) {
+        if (subLen > 0) return NO;
+        if (outAction) *outAction = BTURLActionPause;
+        return YES;
+    }
+    if (strcasecmp(cmd, "resume") == 0) {
+        if (subLen > 0) return NO;
+        if (outAction) *outAction = BTURLActionResume;
+        return YES;
+    }
+    if (strcasecmp(cmd, "toggle") == 0) {
+        if (subLen > 0) return NO;
+        if (outAction) *outAction = BTURLActionToggle;
+        return YES;
+    }
+    if (strcasecmp(cmd, "reset") == 0) {
+        if (subLen > 0) return NO;
+        if (outAction) *outAction = BTURLActionReset;
+        return YES;
+    }
+    if (strcasecmp(cmd, "open") == 0) {
+        if (subLen > 0) return NO;
+        if (outAction) *outAction = BTURLActionOpen;
+        return YES;
+    }
+
+    if (strcasecmp(cmd, "start") == 0) {
+        char val[64];
+        BOOL hasVal = NO;
+        if (subLen > 0) {
+            hasVal = percent_decode_strict(subStart, subLen, val, sizeof(val));
+        } else if (queryLen > 0) {
+            hasVal = extract_query_param(query, queryLen, "d", val, sizeof(val)) ||
+                     extract_query_param(query, queryLen, "t", val, sizeof(val)) ||
+                     extract_query_param(query, queryLen, "time", val, sizeof(val)) ||
+                     extract_query_param(query, queryLen, "duration", val, sizeof(val));
+        }
+        if (!hasVal) return NO;
+        const char *vp = val;
+        while (*vp && isspace((unsigned char)*vp)) vp++;
+        int sec = (*vp == '@') ? parse_target_time_seconds(vp, nowHour, nowMin, nowSec)
+                               : parse_time_seconds(vp);
+        if (sec <= 0) return NO;
+        if (outAction) *outAction = BTURLActionStart;
+        if (outValue) *outValue = sec;
+        return YES;
+    }
+
+    if (strcasecmp(cmd, "adjust") == 0) {
+        char val[64];
+        BOOL hasVal = NO;
+        if (subLen > 0) {
+            hasVal = percent_decode_strict(subStart, subLen, val, sizeof(val));
+        } else if (queryLen > 0) {
+            hasVal = extract_query_param(query, queryLen, "d", val, sizeof(val)) ||
+                     extract_query_param(query, queryLen, "delta", val, sizeof(val)) ||
+                     extract_query_param(query, queryLen, "by", val, sizeof(val));
+        }
+        if (!hasVal) return NO;
+        const char *vp = val;
+        while (*vp && isspace((unsigned char)*vp)) vp++;
+        int sign = 1;
+        if (*vp == '-') { sign = -1; vp++; }
+        else if (*vp == '+') { vp++; }
+        int delta = parse_time_seconds(vp);
+        if (delta <= 0) return NO;
+        if (outAction) *outAction = BTURLActionAdjust;
+        if (outValue) *outValue = sign * delta;
+        return YES;
+    }
+
+    // Bare shorthand: basictimer://25m, basictimer://1:30, basictimer://@14:30, basictimer://+5
+    if (subLen > 0 || queryLen > 0) return NO;
+    const char *cp = cmd;
+    while (*cp && isspace((unsigned char)*cp)) cp++;
+    if (*cp == '@') {
+        int sec = parse_target_time_seconds(cp, nowHour, nowMin, nowSec);
+        if (sec <= 0) return NO;
+        if (outAction) *outAction = BTURLActionStart;
+        if (outValue) *outValue = sec;
+        return YES;
+    }
+    if (*cp == '+' || *cp == '-') {
+        int sign = (*cp == '-') ? -1 : 1;
+        int delta = parse_time_seconds(cp + 1);
+        if (delta <= 0) return NO;
+        if (outAction) *outAction = BTURLActionAdjust;
+        if (outValue) *outValue = sign * delta;
+        return YES;
+    }
+    int sec = parse_time_seconds(cp);
+    if (sec <= 0) return NO;
+    if (outAction) *outAction = BTURLActionStart;
+    if (outValue) *outValue = sec;
+    return YES;
+}
+
+static void build_lock_path(char *out, size_t cap) {
+    char tmpDir[256];
+    size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, tmpDir, sizeof(tmpDir));
+    if (n > 0 && n < sizeof(tmpDir)) {
+        size_t len = strlen(tmpDir);
+        while (len > 1 && tmpDir[len - 1] == '/') tmpDir[--len] = '\0';
+        snprintf(out, cap, "%s/basictimer.lock", tmpDir);
+    } else {
+        snprintf(out, cap, "/tmp/basictimer-%u.lock", (unsigned)getuid());
     }
 }
 
@@ -878,33 +1231,20 @@ static void format_exact_peek(int remSec, const char *suffix, char out[32]) {
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-typedef NS_ENUM(int, TimerVisualState) {
-    TimerVisualStateIdle = 0,
-    TimerVisualStateRunning = 1,
-    TimerVisualStatePaused = 2,
-    TimerVisualStateFinished = 3,
-};
-
-typedef NS_ENUM(int, UpdateCheckState) {
-    UpdateCheckStateIdle = 0,
-    UpdateCheckStateChecking = 1,
-    UpdateCheckStateUpToDate = 2,
-    UpdateCheckStateAvailable = 3,
-    UpdateCheckStateOffline = 4,
-};
-
 @interface InputView : NSView
 @property (nonatomic, weak) id<InputViewDelegate> delegate;
 - (void)configurePlaceholder:(const char *)placeholder
                        state:(TimerVisualState)state
+            remainingSeconds:(int)remainingSeconds
                 lastDuration:(int)lastDuration
                presetSeconds:(const int *)presetSeconds
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
                latestVersion:(const char *)latestVersion;
-- (void)updatePlaceholder:(const char *)placeholder;
+- (void)updatePlaceholder:(const char *)placeholder remainingSeconds:(int)remainingSeconds;
 - (void)updateTimerState:(TimerVisualState)state
              placeholder:(const char *)placeholder
+        remainingSeconds:(int)remainingSeconds
             lastDuration:(int)lastDuration;
 - (void)updatePresets:(const int *)presetSeconds flashIndex:(int)flashIndex;
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion;
@@ -922,6 +1262,7 @@ typedef NS_ENUM(int, UpdateCheckState) {
     int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 4 = update footer, 10..13 = preset 0..3
     int _editingPresetIndex; // -1 = normal timer input, 0..3 = editing that preset pill
     int _savedPresetFlash; // -1 = none, 0..3 = saved pill, -2 = all pills reset
+    int _remainingSeconds;
     int _lastDuration;
     TimerVisualState _timerState;
     UpdateCheckState _updateState;
@@ -949,6 +1290,7 @@ static NSRect preset_rect_at(int i) {
 
 - (void)configurePlaceholder:(const char *)placeholder
                        state:(TimerVisualState)state
+            remainingSeconds:(int)remainingSeconds
                 lastDuration:(int)lastDuration
                presetSeconds:(const int *)presetSeconds
               currentVersion:(const char *)currentVersion
@@ -959,29 +1301,36 @@ static NSRect preset_rect_at(int i) {
     } else {
         strlcpy(_placeholder, kDefaultPlaceholder, sizeof(_placeholder));
     }
-    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.3.0", sizeof(_currentVersion));
+    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.4.0", sizeof(_currentVersion));
     strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
     [self applyPresets:presetSeconds];
     _editingPresetIndex = -1;
     _savedPresetFlash = -1;
     _timerState = state;
     _updateState = updateState;
+    _remainingSeconds = remainingSeconds > 0 ? remainingSeconds : 0;
     _lastDuration = lastDuration > 0 ? lastDuration : 0;
 }
 
-- (void)updatePlaceholder:(const char *)placeholder {
-    if (!placeholder) return;
-    if (strcmp(_placeholder, placeholder) == 0) return;
-    strlcpy(_placeholder, placeholder, sizeof(_placeholder));
-    if (_len == 0) {
+- (void)updatePlaceholder:(const char *)placeholder remainingSeconds:(int)remainingSeconds {
+    BOOL remChanged = (remainingSeconds != _remainingSeconds);
+    BOOL phChanged = (placeholder && strcmp(_placeholder, placeholder) != 0);
+    if (!remChanged && !phChanged) return;
+    _remainingSeconds = remainingSeconds > 0 ? remainingSeconds : 0;
+    if (placeholder) {
+        strlcpy(_placeholder, placeholder, sizeof(_placeholder));
+    }
+    if (_len == 0 || (_len > 0 && (_buf[0] == '+' || _buf[0] == '-' || _buf[0] == '@'))) {
         [self setNeedsDisplay:YES];
     }
 }
 
 - (void)updateTimerState:(TimerVisualState)state
              placeholder:(const char *)placeholder
+        remainingSeconds:(int)remainingSeconds
             lastDuration:(int)lastDuration {
     _timerState = state;
+    _remainingSeconds = remainingSeconds > 0 ? remainingSeconds : 0;
     _lastDuration = lastDuration > 0 ? lastDuration : 0;
     if (placeholder && placeholder[0] != '\0') {
         strlcpy(_placeholder, placeholder, sizeof(_placeholder));
@@ -1330,10 +1679,7 @@ static NSRect preset_rect_at(int i) {
     CGFloat footY = 9.0;
     char hintBuf[64] = "";
     BOOL hintAccent = NO;
-    if (_editingPresetIndex >= 0 && _editingPresetIndex < kPresetCount) {
-        strlcpy(hintBuf, "Enter to save \xC2\xB7 Esc to cancel", sizeof(hintBuf));
-        hintAccent = YES;
-    } else if (_hoveredHit == 1 && pauseEnabled) {
+    if (_hoveredHit == 1 && pauseEnabled) {
         if (_timerState == TimerVisualStateRunning) {
             strlcpy(hintBuf, "Pause timer", sizeof(hintBuf));
         } else if (_timerState == TimerVisualStatePaused) {
@@ -1354,6 +1700,27 @@ static NSRect preset_rect_at(int i) {
         } else {
             strlcpy(hintBuf, "Click to start \xC2\xB7 Right/\xE2\x8C\xA5-click saves", sizeof(hintBuf));
         }
+    } else if (_len > 0) {
+        int nowH = 0, nowM = 0, nowS = 0;
+        if (_buf[0] == '@') {
+            time_t nowT = time(NULL);
+            struct tm lt;
+            if (localtime_r(&nowT, &lt)) {
+                nowH = lt.tm_hour;
+                nowM = lt.tm_min;
+                nowS = lt.tm_sec;
+            }
+        }
+        if (format_input_preview(_buf, _timerState, _remainingSeconds,
+                                 (_editingPresetIndex >= 0), nowH, nowM, nowS, hintBuf)) {
+            hintAccent = (_editingPresetIndex >= 0);
+        } else if (_editingPresetIndex >= 0 && _editingPresetIndex < kPresetCount) {
+            strlcpy(hintBuf, "Enter to save \xC2\xB7 Esc to cancel", sizeof(hintBuf));
+            hintAccent = YES;
+        }
+    } else if (_editingPresetIndex >= 0 && _editingPresetIndex < kPresetCount) {
+        strlcpy(hintBuf, "Enter to save \xC2\xB7 Esc to cancel", sizeof(hintBuf));
+        hintAccent = YES;
     }
 
     if (hintBuf[0] != '\0') {
@@ -1478,7 +1845,6 @@ static NSRect preset_rect_at(int i) {
         if (_editingPresetIndex >= 0) {
             int sec = parse_time_seconds(_buf);
             if (sec <= 0) {
-                NSBeep();
                 [self flashError];
                 return;
             }
@@ -1493,9 +1859,14 @@ static NSRect preset_rect_at(int i) {
         [self.delegate inputViewDidSubmitText:_buf];
         return;
     }
-    if (code == 51) { // Backspace
+    if (code == 51) { // Backspace (⌘⌫ clears entire input)
         if (_len > 0) {
-            _buf[--_len] = '\0';
+            if (mods & NSEventModifierFlagCommand) {
+                _len = 0;
+                _buf[0] = '\0';
+            } else {
+                _buf[--_len] = '\0';
+            }
             _errorFlash = NO;
             [self setNeedsDisplay:YES];
         }
@@ -1509,6 +1880,20 @@ static NSRect preset_rect_at(int i) {
         if (cch == 'q' || cch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
         if (cch == 'r' || cch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
         if (cch == 'w' || cch == 'W') { [self.delegate inputViewDidCancel]; return; }
+        if (cch == 'v' || cch == 'V') {
+            NSString *clip = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+            char clean[16];
+            int n = sanitize_pasted_input(clip ? [clip UTF8String] : NULL, (_editingPresetIndex >= 0), clean);
+            if (n > 0) {
+                memcpy(_buf, clean, (size_t)n + 1);
+                _len = n;
+                _errorFlash = NO;
+                [self setNeedsDisplay:YES];
+            } else {
+                [self flashError];
+            }
+            return;
+        }
         return;
     }
     if (mods & NSEventModifierFlagControl) return;
@@ -1574,7 +1959,6 @@ static NSRect preset_rect_at(int i) {
         }
         int sec = parse_time_seconds(_buf);
         if (sec <= 0) {
-            NSBeep();
             [self flashError];
             return;
         }
@@ -1626,6 +2010,7 @@ static NSRect preset_rect_at(int i) {
     TimerDisplayView *_displayView;
     KeyPanel *_panel;
     id _globalClickMonitor;
+    NSString *_pendingURLString;
     BOOL _panelBecameKey;
     double _lastAutoCloseMonotonic;
     NSPoint _lastAutoCloseMouse;
@@ -1648,7 +2033,7 @@ static NSRect preset_rect_at(int i) {
     if (ver.length > 0 && ver.length < 14) {
         snprintf(_currentVersion, sizeof(_currentVersion), "v%s", [ver UTF8String]);
     } else {
-        strlcpy(_currentVersion, "v1.3.0", sizeof(_currentVersion));
+        strlcpy(_currentVersion, "v1.4.0", sizeof(_currentVersion));
     }
     _latestVersion[0] = '\0';
     _lastA11y[0] = '\0';
@@ -1696,6 +2081,96 @@ static NSRect preset_rect_at(int i) {
                    dispatch_get_main_queue(), ^{
         [self checkForUpdatesInteractive:NO];
     });
+
+    if (_pendingURLString) {
+        NSString *pending = _pendingURLString;
+        _pendingURLString = nil;
+        [self handleURLString:pending];
+    }
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    if (_state == TimerVisualStateFinished) {
+        [self resetToIdle];
+    }
+    if (!_panel) {
+        _lastAutoCloseMonotonic = 0.0;
+        [self toggleInputPanel:nil];
+    }
+    return NO;
+}
+
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    NSString *lastValid = nil;
+    for (NSURL *u in urls) {
+        if (u.absoluteString.length > 0) {
+            lastValid = u.absoluteString;
+        }
+    }
+    if (!lastValid) return;
+    if (!_statusItem) {
+        _pendingURLString = lastValid;
+        return;
+    }
+    [self handleURLString:lastValid];
+}
+
+- (void)handleURLString:(NSString *)urlString {
+    if (!urlString) return;
+    time_t nowT = time(NULL);
+    struct tm lt;
+    int nowH = 0, nowM = 0, nowS = 0;
+    if (localtime_r(&nowT, &lt)) {
+        nowH = lt.tm_hour;
+        nowM = lt.tm_min;
+        nowS = lt.tm_sec;
+    }
+    BasicTimerURLAction action = BTURLActionNone;
+    int val = 0;
+    if (!parse_url_command([urlString UTF8String], nowH, nowM, nowS, &action, &val)) {
+        return;
+    }
+    switch (action) {
+        case BTURLActionStart:
+            [self closeInputPanel];
+            [self startTimerWithSeconds:val];
+            break;
+        case BTURLActionAdjust:
+            [self closeInputPanel];
+            [self adjustTimerBySeconds:val];
+            break;
+        case BTURLActionPause:
+            if (_state == TimerVisualStateRunning) {
+                [self closeInputPanel];
+                [self togglePauseResume];
+            }
+            break;
+        case BTURLActionResume:
+            if (_state == TimerVisualStatePaused) {
+                [self closeInputPanel];
+                [self togglePauseResume];
+            }
+            break;
+        case BTURLActionToggle:
+            [self closeInputPanel];
+            [self togglePauseResume];
+            break;
+        case BTURLActionReset:
+            [self closeInputPanel];
+            [self resetToIdle];
+            break;
+        case BTURLActionOpen:
+            if (_state == TimerVisualStateFinished) {
+                [self resetToIdle];
+            }
+            if (!_panel) {
+                _lastAutoCloseMonotonic = 0.0;
+                [self toggleInputPanel:nil];
+            }
+            break;
+        case BTURLActionNone:
+            break;
+    }
 }
 
 - (void)systemDidWake:(NSNotification *)notification {
@@ -1852,6 +2327,9 @@ static NSRect preset_rect_at(int i) {
         }
         return;
     }
+    if (_state == TimerVisualStateFinished) {
+        [self resetToIdle];
+    }
     [self toggleInputPanel:sender];
 }
 
@@ -1896,7 +2374,10 @@ static NSRect preset_rect_at(int i) {
 
     NSRect btnScreenRect = btn.window ? [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
     CGFloat x, y;
-    if (btnScreenRect.size.width > 0 && btnScreenRect.origin.y >= NSMaxY(vf) - 40.0) {
+    if (btnScreenRect.size.width > 0 &&
+        screen &&
+        NSIntersectsRect(btnScreenRect, screen.frame) &&
+        btnScreenRect.origin.y >= NSMaxY(vf) - 40.0) {
         x = NSMidX(btnScreenRect) - w * 0.5;
         y = NSMinY(btnScreenRect) - h - 4.0;
     } else {
@@ -1926,14 +2407,15 @@ static NSRect preset_rect_at(int i) {
     panel.releasedWhenClosed = NO;
 
     char peek[32] = "";
+    int remForPeek = 0;
     if (_state == TimerVisualStateRunning) {
-        int remSec = (int)ceil(MAX(0.0, _endMonotonic - monotonic_now_seconds()) - 0.05);
-        if (remSec < 0) remSec = 0;
-        format_exact_peek(remSec, "left", peek);
+        remForPeek = (int)ceil(MAX(0.0, _endMonotonic - monotonic_now_seconds()) - 0.05);
+        if (remForPeek < 0) remForPeek = 0;
+        format_exact_peek(remForPeek, "left", peek);
     } else if (_state == TimerVisualStatePaused) {
-        int remSec = (int)ceil(MAX(0.0, _pausedRemaining) - 0.05);
-        if (remSec < 0) remSec = 0;
-        format_exact_peek(remSec, "paused", peek);
+        remForPeek = (int)ceil(MAX(0.0, _pausedRemaining) - 0.05);
+        if (remForPeek < 0) remForPeek = 0;
+        format_exact_peek(remForPeek, "paused", peek);
     } else if (_state == TimerVisualStateFinished) {
         strlcpy(peek, "Finished", sizeof(peek));
     }
@@ -1946,6 +2428,7 @@ static NSRect preset_rect_at(int i) {
     iv.delegate = self;
     [iv configurePlaceholder:peek
                        state:_state
+            remainingSeconds:remForPeek
                 lastDuration:_lastDurationSeconds
                presetSeconds:_presetSeconds
               currentVersion:_currentVersion
@@ -1989,7 +2472,7 @@ static NSRect preset_rect_at(int i) {
             char livePeek[32];
             format_exact_peek(remSec, "left", livePeek);
             if ([s->_panel.contentView isKindOfClass:[InputView class]]) {
-                [(InputView *)s->_panel.contentView updatePlaceholder:livePeek];
+                [(InputView *)s->_panel.contentView updatePlaceholder:livePeek remainingSeconds:remSec];
             }
         });
         _popoverTimer = pt;
@@ -2034,7 +2517,6 @@ static NSRect preset_rect_at(int i) {
     if (text && text[0] == '@') {
         int seconds = parse_target_time_now(text);
         if (seconds <= 0) {
-            NSBeep();
             if ([_panel.contentView isKindOfClass:[InputView class]]) {
                 [(InputView *)_panel.contentView flashError];
             }
@@ -2050,7 +2532,6 @@ static NSRect preset_rect_at(int i) {
         int deltaSec = parse_time_seconds(text + 1);
         if (deltaSec <= 0 ||
             (sign < 0 && _state != TimerVisualStateRunning && _state != TimerVisualStatePaused)) {
-            NSBeep();
             if ([_panel.contentView isKindOfClass:[InputView class]]) {
                 [(InputView *)_panel.contentView flashError];
             }
@@ -2063,7 +2544,6 @@ static NSRect preset_rect_at(int i) {
 
     int seconds = parse_time_seconds(text);
     if (seconds <= 0) {
-        NSBeep();
         if ([_panel.contentView isKindOfClass:[InputView class]]) {
             [(InputView *)_panel.contentView flashError];
         }
@@ -2152,9 +2632,14 @@ static NSRect preset_rect_at(int i) {
         [self stopTimer];
         _pausedRemaining = rem;
         _state = TimerVisualStatePaused;
-        [_displayView setPausedDimmed:YES];
+        int remSec = (int)ceil(rem - 0.05);
         char text[8];
-        format_adaptive_time((int)ceil(rem - 0.05), text);
+        int len = format_adaptive_time(remSec, text);
+        CGFloat targetWidth = status_width_for_text(text, len);
+        if (_statusItem.length != targetWidth) _statusItem.length = targetWidth;
+        [_displayView setDisplayText:text length:len isRed:NO];
+        [_displayView setProgress:(_totalDurationSeconds > 0.0 ? (CGFloat)(rem / _totalDurationSeconds) : -1.0)];
+        [_displayView setPausedDimmed:YES];
         [self updateAccessibilityWithText:text];
         [self saveTimerState];
     } else if (_state == TimerVisualStatePaused) {
@@ -2252,6 +2737,7 @@ static NSRect preset_rect_at(int i) {
         if ([_panel.contentView isKindOfClass:[InputView class]]) {
             [(InputView *)_panel.contentView updateTimerState:TimerVisualStateFinished
                                                   placeholder:"Finished"
+                                             remainingSeconds:0
                                                  lastDuration:_lastDurationSeconds];
         }
         return;
@@ -2303,10 +2789,10 @@ static NSRect preset_rect_at(int i) {
 
 #ifndef BASICTIMER_TEST_HARNESS
 int main(int argc, const char *argv[]) {
-    // Zero-overhead POSIX single-instance lock (kernel releases automatically on exit/crash)
-    char lockPath[64];
-    snprintf(lockPath, sizeof(lockPath), "/tmp/basictimer-%u.lock", (unsigned)getuid());
-    int lockFd = open(lockPath, O_CREAT | O_RDWR, 0600);
+    // Zero-overhead POSIX single-instance lock in macOS private per-user temp dir
+    char lockPath[320];
+    build_lock_path(lockPath, sizeof(lockPath));
+    int lockFd = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
     if (lockFd >= 0 && flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
         close(lockFd);
         return 0;

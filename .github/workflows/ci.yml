@@ -13,11 +13,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build Universal Binary (strict -Werror)
+      - name: Build Universal Binary (strict -Werror + LTO)
         run: |
-          make universal CFLAGS="-Os -Wall -Wextra -Werror -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0"
+          make universal CFLAGS="-Os -flto -fvisibility=hidden -Wall -Wextra -Werror -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0"
           file BasicTimer.app/Contents/MacOS/BasicTimer
           ls -lh BasicTimer.app/Contents/MacOS/BasicTimer
+
+      - name: Verify Code Signature & Binary Size Guardrail (<= 300 KB)
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict BasicTimer.app
+          SIZE=$(stat -f%z BasicTimer.app/Contents/MacOS/BasicTimer)
+          echo "Universal binary size: ${SIZE} bytes"
+          if [ "$SIZE" -gt 307200 ]; then
+            echo "ERROR: Universal binary exceeded 300 KB guardrail (${SIZE} bytes)"
+            exit 1
+          fi
+          echo "OK: Binary size within 300 KB guardrail."
 
       - name: Run Unit Tests
         run: make test

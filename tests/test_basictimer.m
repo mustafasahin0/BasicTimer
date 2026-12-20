@@ -41,19 +41,26 @@ static void test_parse_time_seconds(void) {
     EXPECT_EQ_INT(parse_time_seconds("0.5"), 30);
     EXPECT_EQ_INT(parse_time_seconds(".5"), 30);
 
-    // Single & compound units
+    // Single & compound units (including omitted trailing unit shorthands)
     EXPECT_EQ_INT(parse_time_seconds("45s"), 45);
     EXPECT_EQ_INT(parse_time_seconds("1m"), 60);
     EXPECT_EQ_INT(parse_time_seconds("1h"), 3600);
     EXPECT_EQ_INT(parse_time_seconds("1.5h"), 5400);
     EXPECT_EQ_INT(parse_time_seconds("1h30m"), 5400);
+    EXPECT_EQ_INT(parse_time_seconds("1h30"), 5400);
+    EXPECT_EQ_INT(parse_time_seconds("1h 30"), 5400);
     EXPECT_EQ_INT(parse_time_seconds("1m30s"), 90);
+    EXPECT_EQ_INT(parse_time_seconds("1m30"), 90);
+    EXPECT_EQ_INT(parse_time_seconds("2m 15"), 135);
+    EXPECT_EQ_INT(parse_time_seconds("1h30m15"), 5415);
     EXPECT_EQ_INT(parse_time_seconds("1h 5m 30s"), 3930);
     EXPECT_EQ_INT(parse_time_seconds("2H15M"), 8100);
     EXPECT_EQ_INT(parse_time_seconds("0h45m"), 2700);
 
-    // Colon syntax
+    // Colon syntax (including optional spaces around colons)
     EXPECT_EQ_INT(parse_time_seconds("1:30"), 90);
+    EXPECT_EQ_INT(parse_time_seconds("1 : 30"), 90);
+    EXPECT_EQ_INT(parse_time_seconds("1: 05 : 00"), 3900);
     EXPECT_EQ_INT(parse_time_seconds("0:45"), 45);
     EXPECT_EQ_INT(parse_time_seconds("1:05:00"), 3900);
     EXPECT_EQ_INT(parse_time_seconds("99:59:59"), kMaxTimerSeconds);
@@ -76,7 +83,60 @@ static void test_parse_time_seconds(void) {
     EXPECT_EQ_INT(parse_time_seconds("inf"), 0);
     EXPECT_EQ_INT(parse_time_seconds("1h2h"), 0);
     EXPECT_EQ_INT(parse_time_seconds("1h30x"), 0);
+    EXPECT_EQ_INT(parse_time_seconds("30s10"), 0);
+    EXPECT_EQ_INT(parse_time_seconds("1h 30 15"), 0);
+    EXPECT_EQ_INT(parse_time_seconds("1 2:30"), 0);
+    EXPECT_EQ_INT(parse_time_seconds(":30"), 0);
+    EXPECT_EQ_INT(parse_time_seconds("1:"), 0);
     EXPECT_EQ_INT(parse_time_seconds("1:2:3:4"), 0);
+}
+
+static void test_target_time_parsing(void) {
+    // 24-hour targets relative to 14:00:00
+    EXPECT_EQ_INT(parse_target_time_seconds("@14:30", 14, 0, 0), 1800);
+    EXPECT_EQ_INT(parse_target_time_seconds("@14:00:15", 14, 0, 0), 15);
+    EXPECT_EQ_INT(parse_target_time_seconds("@15", 14, 0, 0), 3600);
+    EXPECT_EQ_INT(parse_target_time_seconds("@0:30", 23, 30, 0), 3600); // Rolls past midnight
+    EXPECT_EQ_INT(parse_target_time_seconds("@14:00", 14, 0, 0), 86400); // Exact now -> +24h
+    EXPECT_EQ_INT(parse_target_time_seconds("@13:59", 14, 0, 0), 86340); // 1m earlier -> 23h59m
+
+    // 12-hour am/pm targets
+    EXPECT_EQ_INT(parse_target_time_seconds("@2:30pm", 14, 0, 0), 1800);
+    EXPECT_EQ_INT(parse_target_time_seconds("@2:30 PM", 14, 0, 0), 1800);
+    EXPECT_EQ_INT(parse_target_time_seconds("@3pm", 14, 0, 0), 3600);
+    EXPECT_EQ_INT(parse_target_time_seconds("@12pm", 11, 30, 0), 1800);
+    EXPECT_EQ_INT(parse_target_time_seconds("@12am", 23, 30, 0), 1800);
+    EXPECT_EQ_INT(parse_target_time_seconds("@12:15am", 23, 45, 0), 1800);
+
+    // Rejections
+    EXPECT_EQ_INT(parse_target_time_seconds("@", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@24:00", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@25:00", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@14:60", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@14:3", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@13pm", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@0am", 14, 0, 0), 0);
+    EXPECT_EQ_INT(parse_target_time_seconds("@14:30xyz", 14, 0, 0), 0);
+}
+
+static void test_timer_state_csv(void) {
+    char csv[128];
+    format_timer_state_csv(1, 1766201234.500, 1500.0, 0.0, 1500, csv);
+    int st = -1, ld = -1;
+    double ep = -1.0, td = -1.0, pr = -1.0;
+    EXPECT_TRUE(parse_timer_state_csv(csv, &st, &ep, &td, &pr, &ld));
+    EXPECT_EQ_INT(st, 1);
+    EXPECT_TRUE(fabs(ep - 1766201234.500) < 0.002);
+    EXPECT_TRUE(fabs(td - 1500.0) < 0.002);
+    EXPECT_TRUE(fabs(pr - 0.0) < 0.002);
+    EXPECT_EQ_INT(ld, 1500);
+
+    // Corrupt / out-of-range rejections
+    EXPECT_FALSE(parse_timer_state_csv("", &st, &ep, &td, &pr, &ld));
+    EXPECT_FALSE(parse_timer_state_csv("9,100,100,0,100", &st, &ep, &td, &pr, &ld));
+    EXPECT_FALSE(parse_timer_state_csv("1,-1,100,0,100", &st, &ep, &td, &pr, &ld));
+    EXPECT_FALSE(parse_timer_state_csv("1,100,400000,0,100", &st, &ep, &td, &pr, &ld));
+    EXPECT_FALSE(parse_timer_state_csv("1,100,100,0,100,extra", &st, &ep, &td, &pr, &ld));
 }
 
 static void test_format_adaptive_time(void) {
@@ -159,6 +219,8 @@ static void test_update_semver_and_headers(void) {
 
 int main(void) {
     test_parse_time_seconds();
+    test_target_time_parsing();
+    test_timer_state_csv();
     test_format_adaptive_time();
     test_presets();
     test_update_semver_and_headers();

@@ -22,6 +22,11 @@ static double monotonic_now_seconds(void) {
     return (double)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9;
 }
 
+// Wall-clock epoch seconds (survives app restarts and reboots)
+static double realtime_now_seconds(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_REALTIME) / 1e9;
+}
+
 // -----------------------------------------------------------------------------
 // Pure C out-of-process update check (zero CFNetwork/NSURLSession in RAM)
 // -----------------------------------------------------------------------------
@@ -145,7 +150,7 @@ static BOOL fetch_latest_version_sync(char outTag[16]) {
 static const char kGlyphChars[] = "0123456789:mh";
 enum { kGlyphCount = 13, kMaxDisplayGlyphs = 6 };
 static const int kMaxTimerSeconds = 99 * 3600 + 59 * 60 + 59; // 359,999s
-static const char kDefaultPlaceholder[] = "5m, 1h30m, +5";
+static const char kDefaultPlaceholder[] = "5m, 1h30, @14:30";
 static const int kPresetCount = 4;
 static const int kDefaultPresetSeconds[4] = { 300, 900, 1500, 3000 };
 
@@ -155,6 +160,19 @@ static int glyph_index_for_char(char c) {
     if (c == 'm') return 11;
     if (c == 'h') return 12;
     return -1;
+}
+
+static BOOL parse_trimmed_nonneg_double(const char *s, double *out) {
+    if (!s || !out) return NO;
+    while (*s && isspace((unsigned char)*s)) s++;
+    if (*s == '\0') return NO;
+    char *end = NULL;
+    double v = strtod(s, &end);
+    if (end == s || !isfinite(v) || v < 0.0) return NO;
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end != '\0') return NO;
+    *out = v;
+    return YES;
 }
 
 static int parse_time_seconds(const char *raw) {
@@ -180,25 +198,20 @@ static int parse_time_seconds(const char *raw) {
     char *colon1 = strchr(buf, ':');
     if (colon1) {
         char *colon2 = strchr(colon1 + 1, ':');
-        char *end1 = NULL, *end2 = NULL, *end3 = NULL;
         if (!colon2) {
             *colon1 = '\0';
-            double m = strtod(buf, &end1);
-            double s = strtod(colon1 + 1, &end2);
-            if (*end1 != '\0' || *end2 != '\0' || end1 == buf || end2 == colon1 + 1 ||
-                !isfinite(m) || !isfinite(s) || m < 0 || s < 0) return 0;
+            double m = 0.0, s = 0.0;
+            if (!parse_trimmed_nonneg_double(buf, &m) ||
+                !parse_trimmed_nonneg_double(colon1 + 1, &s)) return 0;
             total = m * 60.0 + s;
         } else {
             if (strchr(colon2 + 1, ':')) return 0;
             *colon1 = '\0';
             *colon2 = '\0';
-            double h = strtod(buf, &end1);
-            double m = strtod(colon1 + 1, &end2);
-            double s = strtod(colon2 + 1, &end3);
-            if (*end1 != '\0' || *end2 != '\0' || *end3 != '\0' ||
-                end1 == buf || end2 == colon1 + 1 || end3 == colon2 + 1 ||
-                !isfinite(h) || !isfinite(m) || !isfinite(s) ||
-                h < 0 || m < 0 || s < 0) return 0;
+            double h = 0.0, m = 0.0, s = 0.0;
+            if (!parse_trimmed_nonneg_double(buf, &h) ||
+                !parse_trimmed_nonneg_double(colon1 + 1, &m) ||
+                !parse_trimmed_nonneg_double(colon2 + 1, &s)) return 0;
             total = h * 3600.0 + m * 60.0 + s;
         }
     } else {
@@ -209,24 +222,40 @@ static int parse_time_seconds(const char *raw) {
             if (!isfinite(plainVal) || plainVal <= 0.0) return 0;
             total = plainVal * 60.0;
         } else {
-            // Single or compound unit tokens ("45s", "1h30m", "1m 30s", "2h15m30s")
+            // Single or compound unit tokens ("45s", "1h30m", "1h30", "1m30", "2h15m30s")
             const char *p = buf;
             unsigned seenMask = 0;
+            char lastUnit = '\0';
             while (*p) {
                 while (*p && isspace((unsigned char)*p)) p++;
                 if (*p == '\0') break;
                 char *end = NULL;
                 double v = strtod(p, &end);
                 if (end == p || !isfinite(v) || v < 0.0) return 0;
+                while (*end && isspace((unsigned char)*end)) end++;
                 char unit = *end;
                 double mult = 0.0;
                 unsigned bit = 0;
                 if (unit == 'h') { mult = 3600.0; bit = 1; }
                 else if (unit == 'm') { mult = 60.0; bit = 2; }
                 else if (unit == 's') { mult = 1.0; bit = 4; }
-                else return 0;
+                else if (unit == '\0' && seenMask != 0) {
+                    if (lastUnit == 'h' && !(seenMask & 2)) {
+                        mult = 60.0; bit = 2;
+                    } else if (lastUnit == 'm' && !(seenMask & 4)) {
+                        mult = 1.0; bit = 4;
+                    } else {
+                        return 0;
+                    }
+                    seenMask |= bit;
+                    total += v * mult;
+                    break;
+                } else {
+                    return 0;
+                }
                 if (seenMask & bit) return 0;
                 seenMask |= bit;
+                lastUnit = unit;
                 total += v * mult;
                 p = end + 1;
             }
@@ -238,6 +267,125 @@ static int parse_time_seconds(const char *raw) {
     long long rounded = llround(total);
     if (rounded < 1 || rounded > kMaxTimerSeconds) return 0;
     return (int)rounded;
+}
+
+// Parses target clock time ("@14:30", "@2:30pm", "@9", "@14:30:15") relative to (nowHour, nowMin, nowSec).
+// Rolls to tomorrow (+86400s) when the target time has already passed today.
+static int parse_target_time_seconds(const char *raw, int nowHour, int nowMin, int nowSec) {
+    if (!raw) return 0;
+    if (nowHour < 0 || nowHour > 23 || nowMin < 0 || nowMin > 59 || nowSec < 0 || nowSec > 59) return 0;
+
+    const char *p = raw;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p == '@') p++;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p < '0' || *p > '9') return 0;
+
+    const char *hStart = p;
+    char *end = NULL;
+    long h = strtol(p, &end, 10);
+    if (end == hStart || (end - hStart) > 2 || h < 0 || h > 23) return 0;
+    p = end;
+
+    long m = 0, s = 0;
+    if (*p == ':') {
+        p++;
+        const char *mStart = p;
+        if (*p < '0' || *p > '9') return 0;
+        m = strtol(p, &end, 10);
+        if ((end - mStart) != 2 || m < 0 || m > 59) return 0;
+        p = end;
+        if (*p == ':') {
+            p++;
+            const char *sStart = p;
+            if (*p < '0' || *p > '9') return 0;
+            s = strtol(p, &end, 10);
+            if ((end - sStart) != 2 || s < 0 || s > 59) return 0;
+            p = end;
+        }
+    }
+
+    while (*p && isspace((unsigned char)*p)) p++;
+    BOOL isAM = NO, isPM = NO;
+    if (*p != '\0') {
+        char c0 = (char)tolower((unsigned char)p[0]);
+        char c1 = (char)tolower((unsigned char)p[1]);
+        if ((c0 == 'a' || c0 == 'p') && c1 == 'm') {
+            isAM = (c0 == 'a');
+            isPM = (c0 == 'p');
+            p += 2;
+            while (*p && isspace((unsigned char)*p)) p++;
+            if (*p != '\0') return 0;
+        } else {
+            return 0;
+        }
+    }
+
+    if (isAM || isPM) {
+        if (h < 1 || h > 12) return 0;
+        if (isAM) {
+            h = (h == 12) ? 0 : h;
+        } else {
+            h = (h == 12) ? 12 : (h + 12);
+        }
+    }
+
+    int targetSec = (int)(h * 3600 + m * 60 + s);
+    int nowTotal  = nowHour * 3600 + nowMin * 60 + nowSec;
+    int delta = targetSec - nowTotal;
+    if (delta <= 0) delta += 86400;
+    return delta;
+}
+
+static int parse_target_time_now(const char *raw) {
+    time_t nowT = time(NULL);
+    struct tm lt;
+    if (!localtime_r(&nowT, &lt)) return 0;
+    return parse_target_time_seconds(raw, lt.tm_hour, lt.tm_min, lt.tm_sec);
+}
+
+static void format_timer_state_csv(int state, double endEpoch, double totalDur,
+                                   double pausedRem, int lastDur, char out[128]) {
+    snprintf(out, 128, "%d,%.3f,%.3f,%.3f,%d", state, endEpoch, totalDur, pausedRem, lastDur);
+}
+
+static BOOL parse_timer_state_csv(const char *csv, int *outState, double *outEndEpoch,
+                                  double *outTotalDur, double *outPausedRem, int *outLastDur) {
+    if (outState) *outState = 0;
+    if (outEndEpoch) *outEndEpoch = 0.0;
+    if (outTotalDur) *outTotalDur = 0.0;
+    if (outPausedRem) *outPausedRem = 0.0;
+    if (outLastDur) *outLastDur = 0;
+    if (!csv || !csv[0]) return NO;
+
+    const char *p = csv;
+    char *end = NULL;
+
+    long st = strtol(p, &end, 10);
+    if (end == p || *end != ',' || st < 0 || st > 3) return NO;
+    p = end + 1;
+
+    double ep = strtod(p, &end);
+    if (end == p || *end != ',' || !isfinite(ep) || ep < 0.0) return NO;
+    p = end + 1;
+
+    double td = strtod(p, &end);
+    if (end == p || *end != ',' || !isfinite(td) || td < 0.0 || td > (double)kMaxTimerSeconds) return NO;
+    p = end + 1;
+
+    double pr = strtod(p, &end);
+    if (end == p || *end != ',' || !isfinite(pr) || pr < 0.0 || pr > (double)kMaxTimerSeconds) return NO;
+    p = end + 1;
+
+    long ld = strtol(p, &end, 10);
+    if (end == p || *end != '\0' || ld < 0 || ld > kMaxTimerSeconds) return NO;
+
+    if (outState) *outState = (int)st;
+    if (outEndEpoch) *outEndEpoch = ep;
+    if (outTotalDur) *outTotalDur = td;
+    if (outPausedRem) *outPausedRem = pr;
+    if (outLastDur) *outLastDur = (int)ld;
+    return YES;
 }
 
 static void format_preset_label(int sec, char out[8]) {
@@ -749,7 +897,7 @@ typedef NS_ENUM(int, UpdateCheckState) {
 @property (nonatomic, weak) id<InputViewDelegate> delegate;
 - (void)configurePlaceholder:(const char *)placeholder
                        state:(TimerVisualState)state
-                   canReplay:(BOOL)canReplay
+                lastDuration:(int)lastDuration
                presetSeconds:(const int *)presetSeconds
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
@@ -757,7 +905,7 @@ typedef NS_ENUM(int, UpdateCheckState) {
 - (void)updatePlaceholder:(const char *)placeholder;
 - (void)updateTimerState:(TimerVisualState)state
              placeholder:(const char *)placeholder
-               canReplay:(BOOL)canReplay;
+            lastDuration:(int)lastDuration;
 - (void)updatePresets:(const int *)presetSeconds flashIndex:(int)flashIndex;
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion;
 - (void)flashError;
@@ -774,9 +922,9 @@ typedef NS_ENUM(int, UpdateCheckState) {
     int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 4 = update footer, 10..13 = preset 0..3
     int _editingPresetIndex; // -1 = normal timer input, 0..3 = editing that preset pill
     int _savedPresetFlash; // -1 = none, 0..3 = saved pill, -2 = all pills reset
+    int _lastDuration;
     TimerVisualState _timerState;
     UpdateCheckState _updateState;
-    BOOL _canReplay;
     BOOL _errorFlash;
     NSTrackingArea *_trackingArea;
 }
@@ -801,7 +949,7 @@ static NSRect preset_rect_at(int i) {
 
 - (void)configurePlaceholder:(const char *)placeholder
                        state:(TimerVisualState)state
-                   canReplay:(BOOL)canReplay
+                lastDuration:(int)lastDuration
                presetSeconds:(const int *)presetSeconds
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
@@ -811,14 +959,14 @@ static NSRect preset_rect_at(int i) {
     } else {
         strlcpy(_placeholder, kDefaultPlaceholder, sizeof(_placeholder));
     }
-    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.2.0", sizeof(_currentVersion));
+    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.3.0", sizeof(_currentVersion));
     strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
     [self applyPresets:presetSeconds];
     _editingPresetIndex = -1;
     _savedPresetFlash = -1;
     _timerState = state;
     _updateState = updateState;
-    _canReplay = canReplay;
+    _lastDuration = lastDuration > 0 ? lastDuration : 0;
 }
 
 - (void)updatePlaceholder:(const char *)placeholder {
@@ -832,9 +980,9 @@ static NSRect preset_rect_at(int i) {
 
 - (void)updateTimerState:(TimerVisualState)state
              placeholder:(const char *)placeholder
-               canReplay:(BOOL)canReplay {
+            lastDuration:(int)lastDuration {
     _timerState = state;
-    _canReplay = canReplay;
+    _lastDuration = lastDuration > 0 ? lastDuration : 0;
     if (placeholder && placeholder[0] != '\0') {
         strlcpy(_placeholder, placeholder, sizeof(_placeholder));
     } else {
@@ -1072,7 +1220,7 @@ static NSRect preset_rect_at(int i) {
     CGPathRelease(caret);
 
     // 4. Hover pills + vector Pause/Play, Reset & Quit icons
-    BOOL pauseEnabled = (_timerState == TimerVisualStateRunning || _timerState == TimerVisualStatePaused || _canReplay);
+    BOOL pauseEnabled = (_timerState == TimerVisualStateRunning || _timerState == TimerVisualStatePaused || _lastDuration > 0);
     if (_hoveredHit == 1 && pauseEnabled) {
         CGPathRef p = CGPathCreateWithRoundedRect(kPauseRect, 7.0, 7.0, NULL);
         CGContextSetRGBFillColor(ctx, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.12 : 0.07);
@@ -1169,62 +1317,100 @@ static NSRect preset_rect_at(int i) {
         CFRelease(str);
     }
 
-    // 6. Subtle version & update-check footer
+    // 6. Subtle version & update-check footer (or contextual hover/edit hint)
     NSFont *footFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     NSFont *footBold = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
     CTFontRef ctFoot = (__bridge CTFontRef)footFont;
     CTFontRef ctFootBold = (__bridge CTFontRef)footBold;
     CGColorRef footMuted = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.34 : 0.38);
+    CGColorRef footHint  = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.56 : 0.56);
     CGColorRef footHover = CGColorCreateSRGB(isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 0.72 : 0.72);
     CGColorRef footGreen = CGColorCreateSRGB(0.19, isDark ? 0.82 : 0.65, 0.35, isDark ? 0.85 : 0.90);
 
     CGFloat footY = 9.0;
-    [self drawText:_currentVersion atPoint:NSMakePoint(9.0, footY) font:ctFoot color:footMuted outWidth:NULL];
-
-    char statusLabel[32];
-    CTFontRef rightFont = ctFoot;
-    CGColorRef rightColor = (_hoveredHit == 4) ? footHover : footMuted;
-
-    if (_updateState == UpdateCheckStateAvailable && _latestVersion[0] != '\0') {
-        snprintf(statusLabel, sizeof(statusLabel), "Update %s \xE2\x86\x91", _latestVersion); // ↑
-        rightFont = ctFootBold;
-        rightColor = accent;
-        if (_hoveredHit == 4) {
-            CGPathRef hp = CGPathCreateWithRoundedRect(CGRectMake(130.0, 5.0, 96.0, 16.0), 5.0, 5.0, NULL);
-            CGContextSetRGBFillColor(ctx, 0.04, 0.52, 1.0, isDark ? 0.16 : 0.10);
-            CGContextAddPath(ctx, hp);
-            CGContextFillPath(ctx);
-            CGPathRelease(hp);
+    char hintBuf[64] = "";
+    BOOL hintAccent = NO;
+    if (_editingPresetIndex >= 0 && _editingPresetIndex < kPresetCount) {
+        strlcpy(hintBuf, "Enter to save \xC2\xB7 Esc to cancel", sizeof(hintBuf));
+        hintAccent = YES;
+    } else if (_hoveredHit == 1 && pauseEnabled) {
+        if (_timerState == TimerVisualStateRunning) {
+            strlcpy(hintBuf, "Pause timer", sizeof(hintBuf));
+        } else if (_timerState == TimerVisualStatePaused) {
+            strlcpy(hintBuf, "Resume timer", sizeof(hintBuf));
+        } else if (_lastDuration > 0) {
+            char durLbl[8];
+            format_preset_label(_lastDuration, durLbl);
+            snprintf(hintBuf, sizeof(hintBuf), "Replay %s", durLbl);
         }
-    } else if (_updateState == UpdateCheckStateChecking) {
-        strlcpy(statusLabel, "Checking...", sizeof(statusLabel));
-        rightColor = footMuted;
-    } else if (_updateState == UpdateCheckStateUpToDate) {
-        strlcpy(statusLabel, "Up to date", sizeof(statusLabel));
-        rightColor = (_hoveredHit == 4) ? footHover : footGreen;
-    } else if (_updateState == UpdateCheckStateOffline) {
-        strlcpy(statusLabel, "Check failed", sizeof(statusLabel));
-    } else {
-        strlcpy(statusLabel, "Check updates", sizeof(statusLabel));
+    } else if (_hoveredHit == 2) {
+        strlcpy(hintBuf, "Reset \xC2\xB7 \xE2\x8C\xA5-click resets pills", sizeof(hintBuf));
+    } else if (_hoveredHit == 3) {
+        strlcpy(hintBuf, "Quit BasicTimer", sizeof(hintBuf));
+    } else if (_hoveredHit >= 10 && _hoveredHit < 10 + kPresetCount) {
+        int pidx = _hoveredHit - 10;
+        if (_len == 0) {
+            snprintf(hintBuf, sizeof(hintBuf), "Start %s \xC2\xB7 Right/\xE2\x8C\xA5-click to edit", _presetLabels[pidx]);
+        } else {
+            strlcpy(hintBuf, "Click to start \xC2\xB7 Right/\xE2\x8C\xA5-click saves", sizeof(hintBuf));
+        }
     }
 
-    CFStringRef rs = CFStringCreateWithCString(kCFAllocatorDefault, statusLabel, kCFStringEncodingUTF8);
-    const void *rkeys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
-    const void *rvals[2] = { rightFont, rightColor };
-    CFDictionaryRef rattrs = CFDictionaryCreate(kCFAllocatorDefault, rkeys, rvals, 2,
-                                                &kCFTypeDictionaryKeyCallBacks,
-                                                &kCFTypeDictionaryValueCallBacks);
-    CFAttributedStringRef rastr = CFAttributedStringCreate(kCFAllocatorDefault, rs, rattrs);
-    CTLineRef rline = CTLineCreateWithAttributedString(rastr);
-    double rtw = CTLineGetTypographicBounds(rline, NULL, NULL, NULL);
-    CGContextSetTextPosition(ctx, 223.0 - ceil(rtw), footY);
-    CTLineDraw(rline, ctx);
-    CFRelease(rline);
-    CFRelease(rastr);
-    CFRelease(rattrs);
-    CFRelease(rs);
+    if (hintBuf[0] != '\0') {
+        [self drawText:hintBuf
+               atPoint:NSMakePoint(9.0, footY)
+                  font:hintAccent ? ctFootBold : ctFoot
+                 color:hintAccent ? accent : footHint
+              outWidth:NULL];
+    } else {
+        [self drawText:_currentVersion atPoint:NSMakePoint(9.0, footY) font:ctFoot color:footMuted outWidth:NULL];
+
+        char statusLabel[32];
+        CTFontRef rightFont = ctFoot;
+        CGColorRef rightColor = (_hoveredHit == 4) ? footHover : footMuted;
+
+        if (_updateState == UpdateCheckStateAvailable && _latestVersion[0] != '\0') {
+            snprintf(statusLabel, sizeof(statusLabel), "Update %s \xE2\x86\x91", _latestVersion); // ↑
+            rightFont = ctFootBold;
+            rightColor = accent;
+            if (_hoveredHit == 4) {
+                CGPathRef hp = CGPathCreateWithRoundedRect(CGRectMake(130.0, 5.0, 96.0, 16.0), 5.0, 5.0, NULL);
+                CGContextSetRGBFillColor(ctx, 0.04, 0.52, 1.0, isDark ? 0.16 : 0.10);
+                CGContextAddPath(ctx, hp);
+                CGContextFillPath(ctx);
+                CGPathRelease(hp);
+            }
+        } else if (_updateState == UpdateCheckStateChecking) {
+            strlcpy(statusLabel, "Checking...", sizeof(statusLabel));
+            rightColor = footMuted;
+        } else if (_updateState == UpdateCheckStateUpToDate) {
+            strlcpy(statusLabel, "Up to date", sizeof(statusLabel));
+            rightColor = (_hoveredHit == 4) ? footHover : footGreen;
+        } else if (_updateState == UpdateCheckStateOffline) {
+            strlcpy(statusLabel, "Check failed", sizeof(statusLabel));
+        } else {
+            strlcpy(statusLabel, "Check updates", sizeof(statusLabel));
+        }
+
+        CFStringRef rs = CFStringCreateWithCString(kCFAllocatorDefault, statusLabel, kCFStringEncodingUTF8);
+        const void *rkeys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+        const void *rvals[2] = { rightFont, rightColor };
+        CFDictionaryRef rattrs = CFDictionaryCreate(kCFAllocatorDefault, rkeys, rvals, 2,
+                                                    &kCFTypeDictionaryKeyCallBacks,
+                                                    &kCFTypeDictionaryValueCallBacks);
+        CFAttributedStringRef rastr = CFAttributedStringCreate(kCFAllocatorDefault, rs, rattrs);
+        CTLineRef rline = CTLineCreateWithAttributedString(rastr);
+        double rtw = CTLineGetTypographicBounds(rline, NULL, NULL, NULL);
+        CGContextSetTextPosition(ctx, 223.0 - ceil(rtw), footY);
+        CTLineDraw(rline, ctx);
+        CFRelease(rline);
+        CFRelease(rastr);
+        CFRelease(rattrs);
+        CFRelease(rs);
+    }
 
     CGColorRelease(footMuted);
+    CGColorRelease(footHint);
     CGColorRelease(footHover);
     CGColorRelease(footGreen);
     CGColorRelease(presetFg);
@@ -1316,22 +1502,29 @@ static NSRect preset_rect_at(int i) {
         return;
     }
 
-    NSString *chars = event.charactersIgnoringModifiers;
+    if (mods & NSEventModifierFlagCommand) {
+        NSString *cmdChars = event.charactersIgnoringModifiers;
+        if (cmdChars.length == 0) return;
+        unichar cch = [cmdChars characterAtIndex:0];
+        if (cch == 'q' || cch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
+        if (cch == 'r' || cch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
+        if (cch == 'w' || cch == 'W') { [self.delegate inputViewDidCancel]; return; }
+        return;
+    }
+    if (mods & NSEventModifierFlagControl) return;
+
+    // Use event.characters so Option-composed '@' works on non-US keyboards (e.g. Turkish Q Option+Q)
+    NSString *chars = event.characters;
     if (chars.length == 0) return;
     unichar ch = [chars characterAtIndex:0];
 
-    if (mods & NSEventModifierFlagCommand) {
-        if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
-        if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
-        if (ch == 'w' || ch == 'W') { [self.delegate inputViewDidCancel]; return; }
-        return;
-    }
-
     if (_len == 0 && _editingPresetIndex < 0) {
-        if (ch == ' ') { [self.delegate inputViewDidTogglePause]; return; }
-        if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
-        if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
-        if (ch == '+' || ch == '-') {
+        if (!(mods & NSEventModifierFlagOption)) {
+            if (ch == ' ') { [self.delegate inputViewDidTogglePause]; return; }
+            if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
+            if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
+        }
+        if (ch == '+' || ch == '-' || ch == '@') {
             _buf[_len++] = (char)ch;
             _buf[_len] = '\0';
             _errorFlash = NO;
@@ -1340,13 +1533,23 @@ static NSRect preset_rect_at(int i) {
         }
     }
 
-    if (_len < 15 &&
-        ((ch >= '0' && ch <= '9') || ch == ':' || ch == '.' || ch == ' ' ||
-         ch == 's' || ch == 'S' || ch == 'm' || ch == 'M' || ch == 'h' || ch == 'H')) {
-        _buf[_len++] = (char)tolower((int)ch);
-        _buf[_len] = '\0';
-        _errorFlash = NO;
-        [self setNeedsDisplay:YES];
+    if (_len < 15) {
+        BOOL allow = NO;
+        if (_len > 0 && _buf[0] == '@') {
+            allow = ((ch >= '0' && ch <= '9') || ch == ':' || ch == ' ' ||
+                     ch == 'a' || ch == 'A' || ch == 'p' || ch == 'P' ||
+                     ch == 'm' || ch == 'M');
+        } else {
+            allow = ((ch >= '0' && ch <= '9') || ch == ':' || ch == '.' || ch == ' ' ||
+                     ch == 's' || ch == 'S' || ch == 'm' || ch == 'M' ||
+                     ch == 'h' || ch == 'H');
+        }
+        if (allow) {
+            _buf[_len++] = (char)tolower((int)ch);
+            _buf[_len] = '\0';
+            _errorFlash = NO;
+            [self setNeedsDisplay:YES];
+        }
     }
 }
 
@@ -1436,6 +1639,7 @@ static NSRect preset_rect_at(int i) {
     TimerVisualState _state;
     char _currentVersion[16];
     char _latestVersion[16];
+    char _lastA11y[48];
     UpdateCheckState _updateState;
 }
 
@@ -1444,9 +1648,10 @@ static NSRect preset_rect_at(int i) {
     if (ver.length > 0 && ver.length < 14) {
         snprintf(_currentVersion, sizeof(_currentVersion), "v%s", [ver UTF8String]);
     } else {
-        strlcpy(_currentVersion, "v1.2.0", sizeof(_currentVersion));
+        strlcpy(_currentVersion, "v1.3.0", sizeof(_currentVersion));
     }
     _latestVersion[0] = '\0';
+    _lastA11y[0] = '\0';
     _updateState = UpdateCheckStateIdle;
     _lastAutoCloseMonotonic = 0.0;
     _lastAutoCloseMouse = NSZeroPoint;
@@ -1465,14 +1670,20 @@ static NSRect preset_rect_at(int i) {
     _displayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [btn addSubview:_displayView];
     _state = TimerVisualStateIdle;
-    [_displayView setDisplayText:"00:00" length:5 isRed:NO];
-    [self updateAccessibilityWithText:"00:00"];
+    if (![self restoreTimerState]) {
+        [_displayView setDisplayText:"00:00" length:5 isRed:NO];
+        [self updateAccessibilityWithText:"00:00"];
+    }
 
-    // Re-sync countdown immediately when Mac wakes from sleep / lid open
+    // Re-sync countdown immediately when Mac wakes from sleep / lid open or system clock jumps
     [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
                                                            selector:@selector(systemDidWake:)
                                                                name:NSWorkspaceDidWakeNotification
                                                              object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(systemClockDidChange:)
+                                                 name:NSSystemClockDidChangeNotification
+                                               object:nil];
 
     // Return fragmented AppKit startup heap pages to the OS after launch settles
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
@@ -1493,6 +1704,74 @@ static NSRect preset_rect_at(int i) {
     }
 }
 
+- (void)systemClockDidChange:(NSNotification *)notification {
+    if (_state == TimerVisualStateRunning) {
+        [self updateAndSchedule];
+        [self saveTimerState];
+    }
+}
+
+- (void)saveTimerState {
+    int persistState = (_state == TimerVisualStateFinished) ? TimerVisualStateIdle : _state;
+    double endEpoch = 0.0;
+    double totalDur = 0.0;
+    double pausedRem = 0.0;
+    if (persistState == TimerVisualStateRunning) {
+        double rem = MAX(0.0, _endMonotonic - monotonic_now_seconds());
+        endEpoch = realtime_now_seconds() + rem;
+        totalDur = _totalDurationSeconds;
+    } else if (persistState == TimerVisualStatePaused) {
+        totalDur = _totalDurationSeconds;
+        pausedRem = _pausedRemaining;
+    }
+    char csv[128];
+    format_timer_state_csv(persistState, endEpoch, totalDur, pausedRem, _lastDurationSeconds, csv);
+    [[NSUserDefaults standardUserDefaults] setObject:[NSString stringWithUTF8String:csv] forKey:@"TimerState"];
+}
+
+- (BOOL)restoreTimerState {
+    NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:@"TimerState"];
+    if (!saved) return NO;
+    int st = 0, lastDur = 0;
+    double endEpoch = 0.0, totalDur = 0.0, pausedRem = 0.0;
+    if (!parse_timer_state_csv([saved UTF8String], &st, &endEpoch, &totalDur, &pausedRem, &lastDur)) {
+        return NO;
+    }
+    _lastDurationSeconds = lastDur;
+    if (st == TimerVisualStateRunning) {
+        double rem = endEpoch - realtime_now_seconds();
+        if (rem > 0.5 && rem <= (double)kMaxTimerSeconds) {
+            _totalDurationSeconds = (totalDur >= rem) ? totalDur : rem;
+            _pausedRemaining = 0;
+            _endMonotonic = monotonic_now_seconds() + rem;
+            _state = TimerVisualStateRunning;
+            [_displayView setPausedDimmed:NO];
+            [self updateAndSchedule];
+            return YES;
+        }
+        // Expired while app was closed: stay cleanly idle and clear stale running state
+        _state = TimerVisualStateIdle;
+        [self saveTimerState];
+        return NO;
+    }
+    if (st == TimerVisualStatePaused && pausedRem > 0.5 && pausedRem <= (double)kMaxTimerSeconds) {
+        _totalDurationSeconds = (totalDur >= pausedRem) ? totalDur : pausedRem;
+        _pausedRemaining = pausedRem;
+        _state = TimerVisualStatePaused;
+        int remSec = (int)ceil(_pausedRemaining - 0.05);
+        char text[8];
+        int len = format_adaptive_time(remSec, text);
+        CGFloat targetWidth = status_width_for_text(text, len);
+        if (_statusItem.length != targetWidth) _statusItem.length = targetWidth;
+        [_displayView setPausedDimmed:YES];
+        [_displayView setDisplayText:text length:len isRed:NO];
+        [_displayView setProgress:(_totalDurationSeconds > 0.0 ? (CGFloat)(_pausedRemaining / _totalDurationSeconds) : -1.0)];
+        [self updateAccessibilityWithText:text];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)updateAccessibilityWithText:(const char *)text {
     if (!_statusItem.button || !text) return;
     char buf[48];
@@ -1505,6 +1784,8 @@ static NSRect preset_rect_at(int i) {
     } else {
         strlcpy(buf, "BasicTimer idle", sizeof(buf));
     }
+    if (strcmp(buf, _lastA11y) == 0) return;
+    strlcpy(_lastA11y, buf, sizeof(_lastA11y));
     _statusItem.button.accessibilityTitle = [NSString stringWithUTF8String:buf];
 }
 
@@ -1556,7 +1837,7 @@ static NSRect preset_rect_at(int i) {
     NSEvent *ev = [NSApp currentEvent];
     BOOL isQuick = ev && (ev.type == NSEventTypeRightMouseDown ||
                           ev.type == NSEventTypeRightMouseUp ||
-                          (ev.modifierFlags & NSEventModifierFlagOption));
+                          (ev.modifierFlags & (NSEventModifierFlagOption | NSEventModifierFlagControl)));
     if (isQuick) {
         if (_state == TimerVisualStateRunning || _state == TimerVisualStatePaused) {
             _lastAutoCloseMonotonic = 0.0;
@@ -1633,7 +1914,9 @@ static NSRect preset_rect_at(int i) {
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
     panel.level = NSPopUpMenuWindowLevel;
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorTransient |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary;
     panel.hidesOnDeactivate = NO;
     panel.becomesKeyOnlyIfNeeded = NO;
     panel.opaque = NO;
@@ -1651,6 +1934,8 @@ static NSRect preset_rect_at(int i) {
         int remSec = (int)ceil(MAX(0.0, _pausedRemaining) - 0.05);
         if (remSec < 0) remSec = 0;
         format_exact_peek(remSec, "paused", peek);
+    } else if (_state == TimerVisualStateFinished) {
+        strlcpy(peek, "Finished", sizeof(peek));
     }
 
     if (_updateState == UpdateCheckStateUpToDate || _updateState == UpdateCheckStateOffline) {
@@ -1661,7 +1946,7 @@ static NSRect preset_rect_at(int i) {
     iv.delegate = self;
     [iv configurePlaceholder:peek
                        state:_state
-                   canReplay:(_lastDurationSeconds > 0)
+                lastDuration:_lastDurationSeconds
                presetSeconds:_presetSeconds
               currentVersion:_currentVersion
                  updateState:_updateState
@@ -1728,6 +2013,7 @@ static NSRect preset_rect_at(int i) {
     p.delegate = nil;
     [p orderOut:nil];
     p.contentView = nil;
+    [p close];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
         malloc_zone_pressure_relief(NULL, 0);
@@ -1745,6 +2031,20 @@ static NSRect preset_rect_at(int i) {
 }
 
 - (void)inputViewDidSubmitText:(const char *)text {
+    if (text && text[0] == '@') {
+        int seconds = parse_target_time_now(text);
+        if (seconds <= 0) {
+            NSBeep();
+            if ([_panel.contentView isKindOfClass:[InputView class]]) {
+                [(InputView *)_panel.contentView flashError];
+            }
+            return;
+        }
+        [self closeInputPanel];
+        [self startTimerWithSeconds:seconds];
+        return;
+    }
+
     if (text && (text[0] == '+' || text[0] == '-')) {
         int sign = (text[0] == '-') ? -1 : 1;
         int deltaSec = parse_time_seconds(text + 1);
@@ -1839,6 +2139,7 @@ static NSRect preset_rect_at(int i) {
     if (_statusItem.length != 48.0) _statusItem.length = 48.0;
     [_displayView setDisplayText:"00:00" length:5 isRed:NO];
     [self updateAccessibilityWithText:"00:00"];
+    [self saveTimerState];
 }
 
 - (void)togglePauseResume {
@@ -1855,12 +2156,14 @@ static NSRect preset_rect_at(int i) {
         char text[8];
         format_adaptive_time((int)ceil(rem - 0.05), text);
         [self updateAccessibilityWithText:text];
+        [self saveTimerState];
     } else if (_state == TimerVisualStatePaused) {
         _endMonotonic = monotonic_now_seconds() + _pausedRemaining;
         _pausedRemaining = 0;
         _state = TimerVisualStateRunning;
         [_displayView setPausedDimmed:NO];
         [self updateAndSchedule];
+        [self saveTimerState];
     } else if (_lastDurationSeconds > 0) {
         [self startTimerWithSeconds:_lastDurationSeconds];
     }
@@ -1874,6 +2177,7 @@ static NSRect preset_rect_at(int i) {
         if (newRem > _totalDurationSeconds) _totalDurationSeconds = newRem;
         _endMonotonic = now + newRem;
         [self updateAndSchedule];
+        [self saveTimerState];
     } else if (_state == TimerVisualStatePaused) {
         _pausedRemaining += (double)deltaSec;
         if (_pausedRemaining > (double)kMaxTimerSeconds) _pausedRemaining = (double)kMaxTimerSeconds;
@@ -1887,6 +2191,7 @@ static NSRect preset_rect_at(int i) {
             if (_statusItem.length != 48.0) _statusItem.length = 48.0;
             [_displayView setDisplayText:"00:00" length:5 isRed:YES];
             [self updateAccessibilityWithText:"00:00"];
+            [self saveTimerState];
             return;
         }
         if (_pausedRemaining > _totalDurationSeconds) _totalDurationSeconds = _pausedRemaining;
@@ -1898,6 +2203,7 @@ static NSRect preset_rect_at(int i) {
         [_displayView setDisplayText:text length:len isRed:NO];
         [_displayView setProgress:(_totalDurationSeconds > 0.0 ? (CGFloat)(_pausedRemaining / _totalDurationSeconds) : -1.0)];
         [self updateAccessibilityWithText:text];
+        [self saveTimerState];
     } else if (deltaSec > 0) {
         int clamped = deltaSec > kMaxTimerSeconds ? kMaxTimerSeconds : deltaSec;
         [self startTimerWithSeconds:clamped];
@@ -1914,6 +2220,7 @@ static NSRect preset_rect_at(int i) {
     _state = TimerVisualStateRunning;
     [_displayView setPausedDimmed:NO];
     [self updateAndSchedule];
+    [self saveTimerState];
 }
 
 - (void)stopTimer {
@@ -1941,10 +2248,11 @@ static NSRect preset_rect_at(int i) {
         if (_statusItem.length != 48.0) _statusItem.length = 48.0;
         [_displayView setDisplayText:"00:00" length:5 isRed:YES];
         [self updateAccessibilityWithText:"00:00"];
+        [self saveTimerState];
         if ([_panel.contentView isKindOfClass:[InputView class]]) {
             [(InputView *)_panel.contentView updateTimerState:TimerVisualStateFinished
                                                   placeholder:"Finished"
-                                                    canReplay:(_lastDurationSeconds > 0)];
+                                                 lastDuration:_lastDurationSeconds];
         }
         return;
     }

@@ -258,7 +258,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CTFontRef fFont = (__bridge CTFontRef)[NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     CGColorRef fMuted = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.34);
     CGColorRef fGreen = CGColorCreateSRGB(0.19, 0.82, 0.35, 0.85);
-    draw_str(ctx, "v1.2.0", 9.0, 9.0, fFont, fMuted, NULL);
+    draw_str(ctx, "v1.3.0", 9.0, 9.0, fFont, fMuted, NULL);
     const char *upd = "Up to date";
     CGFloat uw = measure_str(upd, fFont);
     draw_str(ctx, upd, 223.0 - ceil(uw), 9.0, fFont, fGreen, NULL);
@@ -315,7 +315,7 @@ int main(int argc, const char *argv[]) {
         draw_popover(ctx, floor(tcx - 116.0), CGRectGetMaxY(leftCard) - 28.0 - 90.0 - 10.0);
 
         draw_str(ctx, "Compact Zero-TextKit Popover", leftCard.origin.x + 20.0, leftCard.origin.y + 42.0, capBold, fgMain, NULL);
-        draw_str(ctx, "Live MM:SS peek, +5/-5 adjust & editable study presets", leftCard.origin.x + 20.0, leftCard.origin.y + 22.0, capSub, fgMute, NULL);
+        draw_str(ctx, "Live MM:SS peek, @14:30 targets, +5/-5 & editable presets", leftCard.origin.x + 20.0, leftCard.origin.y + 22.0, capSub, fgMute, NULL);
 
         // Top-right card: Final-minute 1s countdown
         CGRect trCard = CGRectMake(438.0, 166.0, 298.0, 126.0);

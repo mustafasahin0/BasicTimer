@@ -58,7 +58,7 @@ Most macOS menubar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or po
 
 ### Option 1: Homebrew (Recommended for easy updates)
 ```bash
-brew install --cask --no-quarantine mustafasahin0/tap/basictimer
+brew install --cask mustafasahin0/tap/basictimer
 ```
 Update anytime with:
 ```bash
@@ -68,12 +68,8 @@ brew upgrade --cask basictimer
 ### Option 2: Download Release DMG
 1. Download [`BasicTimer-1.1.0-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.1.0-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
 2. Open the DMG and drag **BasicTimer** into **Applications**.
-3. **First launch (unsigned open-source build)**: macOS Gatekeeper may warn on first open because this free project is ad-hoc signed rather than notarized with a paid Apple Developer account. Either:
-   - **Right-click** `BasicTimer.app` → **Open** → **Open**, *or*
-   - Run once in Terminal:
-     ```bash
-     xattr -cr /Applications/BasicTimer.app
-     ```
+
+> **First launch (unsigned open-source build):** Because this free project is ad-hoc signed rather than notarized with a paid Apple Developer account, macOS will ask you to approve it on first launch. Open **System Settings → Privacy & Security** and click **Open Anyway** (or right-click `BasicTimer.app` → **Open**).
 
 ### Option 3: Build from Source (macOS 13+, Xcode Command Line Tools)
 ```bash

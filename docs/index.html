@@ -333,6 +333,11 @@
       border-color: rgba(255, 255, 255, 0.22);
       color: #fff;
     }
+    .preset-btn.editing {
+      background: rgba(10, 132, 255, 0.24);
+      border-color: rgba(10, 132, 255, 0.85);
+      color: #0a84ff;
+    }
 
     /* Stats Grid */
     .stats {
@@ -494,23 +499,23 @@
       <div class="demo-canvas">
         <div id="demo-popover" class="popover">
           <div class="pop-top">
-            <input id="demo-input" class="pop-input" type="text" placeholder="Try 3s, 1:30, +5..." autocomplete="off" />
+            <input id="demo-input" class="pop-input" type="text" placeholder="Try 3s, 1h30m, +5/-5" autocomplete="off" />
             <button id="demo-pause" class="icon-btn" title="Pause / Resume (Space)">▶</button>
-            <button id="demo-reset" class="icon-btn" title="Reset (r)">↺</button>
+            <button id="demo-reset" class="icon-btn" title="Reset (r) · Right-click / ⌥-click to reset presets">↺</button>
             <button id="demo-close" class="icon-btn quit" title="Close (Esc)">✕</button>
           </div>
           <div class="pop-presets">
-            <button class="preset-btn" data-sec="300">5m</button>
-            <button class="preset-btn" data-sec="900">15m</button>
-            <button class="preset-btn" data-sec="1500">25m</button>
-            <button class="preset-btn" data-sec="3000">50m</button>
+            <button class="preset-btn" data-sec="300" title="Click to start · Right-click or ⌥-click to edit">5m</button>
+            <button class="preset-btn" data-sec="900" title="Click to start · Right-click or ⌥-click to edit">15m</button>
+            <button class="preset-btn" data-sec="1500" title="Click to start · Right-click or ⌥-click to edit">25m</button>
+            <button class="preset-btn" data-sec="3000" title="Click to start · Right-click or ⌥-click to edit">50m</button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;padding:1px 3px 0;font-size:10.5px;color:rgba(255,255,255,0.36);">
             <span>v1.2.0</span>
             <span style="color:rgba(48,209,88,0.85);">Up to date</span>
           </div>
         </div>
-        <p class="demo-hint">Interactive preview — type <code>3s</code> + Enter to see the red finish pulse, or click any preset.</p>
+        <p class="demo-hint">Interactive preview — try <code>3s</code>, <code>1h30m</code>, <code>+5</code>/<code>-5</code>, or two-finger / <code>⌥</code>-click any preset pill to edit it.</p>
       </div>
     </section>
 
@@ -609,23 +614,53 @@ cd BasicTimer && make install</pre>
       updateClock();
       setInterval(updateClock, 30000);
 
+      const MAX_SEC = 99 * 3600 + 59 * 60 + 59;
+      const DEFAULT_PRESETS = [300, 900, 1500, 3000];
+      const presetBtns = Array.from(document.querySelectorAll('.preset-btn'));
       let state = 'idle'; // idle | running | paused | finished
-      let endAt = 0, totalDur = 0, pausedRem = 0, lastDur = 0, tid = null;
+      let endAt = 0, totalDur = 0, pausedRem = 0, lastDur = 0, tid = null, popTid = null;
+      let editingPreset = -1;
 
       function parseSec(raw) {
         const s = raw.trim().toLowerCase();
-        if (!s) return 0;
+        if (!s || !/^[0-9:.\shms]+$/.test(s)) return 0;
+        let total = 0;
         if (s.includes(':')) {
-          const p = s.split(':').map(Number);
-          if (p.some(isNaN)) return 0;
-          if (p.length === 2) return Math.round(p[0] * 60 + p[1]);
-          if (p.length === 3) return Math.round(p[0] * 3600 + p[1] * 60 + p[2]);
-          return 0;
+          const parts = s.split(':');
+          if (parts.length !== 2 && parts.length !== 3) return 0;
+          if (parts.some(p => p.trim() === '')) return 0;
+          const nums = parts.map(Number);
+          if (nums.some(n => !Number.isFinite(n) || n < 0)) return 0;
+          total = parts.length === 2 ? nums[0] * 60 + nums[1] : nums[0] * 3600 + nums[1] * 60 + nums[2];
+        } else if (/^\d*\.?\d+$/.test(s)) {
+          total = Number(s) * 60;
+        } else {
+          const re = /(\d*\.?\d+)\s*([hms])/g;
+          let seen = 0, consumed = '', m;
+          while ((m = re.exec(s)) !== null) {
+            const val = Number(m[1]);
+            const u = m[2];
+            const bit = u === 'h' ? 1 : u === 'm' ? 2 : 4;
+            if (!Number.isFinite(val) || val < 0 || (seen & bit)) return 0;
+            seen |= bit;
+            total += val * (u === 'h' ? 3600 : u === 'm' ? 60 : 1);
+            consumed += m[0];
+          }
+          if (!seen || consumed.replace(/\s+/g, '') !== s.replace(/\s+/g, '')) return 0;
         }
-        if (s.endsWith('s')) return Math.round(parseFloat(s) || 0);
-        if (s.endsWith('m')) return Math.round((parseFloat(s) || 0) * 60);
-        if (s.endsWith('h')) return Math.round((parseFloat(s) || 0) * 3600);
-        return Math.round((parseFloat(s) || 0) * 60);
+        if (!Number.isFinite(total) || total <= 0 || total > MAX_SEC + 0.49) return 0;
+        const rounded = Math.round(total);
+        return rounded >= 1 && rounded <= MAX_SEC ? rounded : 0;
+      }
+
+      function fmtPresetLabel(sec) {
+        if (sec < 60) return `${sec}s`;
+        if (sec % 3600 === 0) return `${Math.min(99, sec / 3600)}h`;
+        if (sec < 3600) return sec % 60 === 0 ? `${sec / 60}m` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+        let h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+        if (m === 60) { h++; m = 0; }
+        h = Math.min(99, h);
+        return (m === 0 || h >= 10) ? `${h}h` : `${h}h${String(m).padStart(2, '0')}m`;
       }
 
       function fmtAdaptive(sec) {
@@ -641,12 +676,42 @@ cd BasicTimer && make install</pre>
       }
 
       function fmtExact(sec) {
-        const m = String(Math.floor(sec / 60)).padStart(2, '0');
-        const s = String(sec % 60).padStart(2, '0');
-        return `${m}:${s}`;
+        sec = Math.max(0, sec);
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
       }
 
       function stop() { if (tid) { clearTimeout(tid); tid = null; } }
+      function stopPopTick() { if (popTid) { clearInterval(popTid); popTid = null; } }
+
+      function clearEditing() {
+        editingPreset = -1;
+        presetBtns.forEach(b => b.classList.remove('editing'));
+      }
+
+      function closePop() {
+        stopPopTick();
+        clearEditing();
+        pop.classList.add('hidden');
+      }
+
+      function refreshPlaceholder() {
+        if (editingPreset >= 0) {
+          input.placeholder = `Edit ${presetBtns[editingPreset].textContent}...`;
+        } else if (state === 'running') {
+          const r = Math.max(0, Math.ceil((endAt - Date.now()) / 1000 - 0.05));
+          input.placeholder = `${fmtExact(r)} left`;
+        } else if (state === 'paused') {
+          input.placeholder = `${fmtExact(Math.max(0, Math.ceil(pausedRem - 0.05)))} paused`;
+        } else if (state === 'finished') {
+          input.placeholder = 'Finished';
+        } else {
+          input.placeholder = 'Try 3s, 1h30m, +5/-5';
+        }
+      }
 
       function render() {
         timerEl.classList.remove('paused', 'finished', 'pulsing');
@@ -659,8 +724,10 @@ cd BasicTimer && make install</pre>
           progWrap.classList.remove('visible');
           timerEl.classList.add('finished', 'pulsing');
           pauseBtn.textContent = '▶';
+          stopPopTick();
+          if (!pop.classList.contains('hidden')) refreshPlaceholder();
         } else if (state === 'paused') {
-          timerTxt.textContent = fmtAdaptive(Math.ceil(pausedRem));
+          timerTxt.textContent = fmtAdaptive(Math.max(0, Math.ceil(pausedRem - 0.05)));
           progWrap.classList.add('visible');
           progFill.style.width = `${Math.max(4, Math.min(100, (pausedRem / Math.max(1, totalDur)) * 100))}%`;
           timerEl.classList.add('paused');
@@ -686,27 +753,63 @@ cd BasicTimer && make install</pre>
 
       function start(sec) {
         stop();
+        sec = Math.min(MAX_SEC, sec);
         lastDur = sec;
         totalDur = sec;
         endAt = Date.now() + sec * 1000;
         state = 'running';
-        pop.classList.add('hidden');
+        closePop();
         render();
+      }
+
+      function adjust(deltaSec) {
+        if (state === 'running') {
+          stop();
+          const newRem = Math.min(MAX_SEC, ((endAt - Date.now()) / 1000) + deltaSec);
+          if (newRem > totalDur) totalDur = newRem;
+          endAt = Date.now() + newRem * 1000;
+          render();
+        } else if (state === 'paused') {
+          pausedRem = Math.min(MAX_SEC, pausedRem + deltaSec);
+          if (pausedRem <= 0.05) {
+            pausedRem = 0;
+            totalDur = 0;
+            state = 'finished';
+            render();
+            return;
+          }
+          if (pausedRem > totalDur) totalDur = pausedRem;
+          render();
+        } else if (deltaSec > 0) {
+          start(deltaSec);
+        }
+      }
+
+      function savePreset(idx, sec) {
+        const b = presetBtns[idx];
+        b.dataset.sec = String(sec);
+        b.textContent = fmtPresetLabel(sec);
+        clearEditing();
+        input.value = '';
+        input.classList.remove('err');
+        refreshPlaceholder();
+        b.classList.add('editing');
+        setTimeout(() => { if (editingPreset !== idx) b.classList.remove('editing'); }, 450);
       }
 
       function openPop() {
         input.value = '';
         input.classList.remove('err');
-        if (state === 'running') {
-          const r = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-          input.placeholder = `${fmtExact(r)} left`;
-        } else if (state === 'paused') {
-          input.placeholder = `${fmtExact(Math.ceil(pausedRem))} paused`;
-        } else {
-          input.placeholder = 'Try 3s, 1:30, +5...';
-        }
+        clearEditing();
+        refreshPlaceholder();
         pop.classList.remove('hidden');
         input.focus();
+        stopPopTick();
+        if (state === 'running') {
+          popTid = setInterval(() => {
+            if (state === 'running' && !pop.classList.contains('hidden')) refreshPlaceholder();
+          }, 500);
+        }
       }
 
       function togglePause() {
@@ -726,27 +829,50 @@ cd BasicTimer && make install</pre>
 
       timerEl.addEventListener('click', () => {
         if (pop.classList.contains('hidden')) openPop();
-        else pop.classList.add('hidden');
+        else closePop();
       });
       timerEl.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        pop.classList.add('hidden');
+        closePop();
         if (state === 'running' || state === 'paused') togglePause();
         else if (state === 'finished') { stop(); state = 'idle'; render(); }
       });
 
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') { pop.classList.add('hidden'); return; }
-        if (e.key === ' ' && input.value === '') { e.preventDefault(); pop.classList.add('hidden'); togglePause(); return; }
+        if (e.key === 'Escape') {
+          if (editingPreset >= 0) {
+            clearEditing();
+            input.value = '';
+            input.classList.remove('err');
+            refreshPlaceholder();
+            return;
+          }
+          closePop();
+          return;
+        }
+        if (e.key === ' ' && input.value === '' && editingPreset < 0) {
+          e.preventDefault();
+          closePop();
+          togglePause();
+          return;
+        }
         if (e.key === 'Enter') {
           const v = input.value.trim();
-          if (v.startsWith('+')) {
-            const add = parseSec(v.slice(1));
-            if (add <= 0) { input.classList.add('err'); return; }
-            pop.classList.add('hidden');
-            if (state === 'running') { stop(); endAt += add * 1000; render(); }
-            else if (state === 'paused') { pausedRem += add; render(); }
-            else start(add);
+          if (editingPreset >= 0) {
+            const sec = parseSec(v);
+            if (sec <= 0) { input.classList.add('err'); return; }
+            savePreset(editingPreset, sec);
+            return;
+          }
+          if (v.startsWith('+') || v.startsWith('-')) {
+            const sign = v.startsWith('-') ? -1 : 1;
+            const delta = parseSec(v.slice(1));
+            if (delta <= 0 || (sign < 0 && state !== 'running' && state !== 'paused')) {
+              input.classList.add('err');
+              return;
+            }
+            closePop();
+            adjust(sign * delta);
             return;
           }
           const sec = parseSec(v);
@@ -757,11 +883,54 @@ cd BasicTimer && make install</pre>
         }
       });
 
-      pauseBtn.addEventListener('click', () => { pop.classList.add('hidden'); togglePause(); });
-      resetBtn.addEventListener('click', () => { stop(); state = 'idle'; pop.classList.add('hidden'); render(); });
-      closeBtn.addEventListener('click', () => pop.classList.add('hidden'));
-      document.querySelectorAll('.preset-btn').forEach(b => {
-        b.addEventListener('click', () => start(Number(b.dataset.sec)));
+      function handlePresetSecondary(idx) {
+        const v = input.value.trim();
+        if (!v) {
+          const next = editingPreset === idx ? -1 : idx;
+          clearEditing();
+          if (next >= 0) {
+            editingPreset = next;
+            presetBtns[next].classList.add('editing');
+          }
+          input.classList.remove('err');
+          refreshPlaceholder();
+          input.focus();
+          return;
+        }
+        const sec = parseSec(v);
+        if (sec <= 0) { input.classList.add('err'); return; }
+        savePreset(idx, sec);
+      }
+
+      function resetPresets() {
+        clearEditing();
+        input.value = '';
+        input.classList.remove('err');
+        presetBtns.forEach((b, i) => {
+          b.dataset.sec = String(DEFAULT_PRESETS[i]);
+          b.textContent = fmtPresetLabel(DEFAULT_PRESETS[i]);
+          b.classList.add('editing');
+        });
+        refreshPlaceholder();
+        setTimeout(() => presetBtns.forEach(b => b.classList.remove('editing')), 450);
+      }
+
+      pauseBtn.addEventListener('click', () => { closePop(); togglePause(); });
+      resetBtn.addEventListener('click', (e) => {
+        if (e.altKey || e.ctrlKey) { resetPresets(); return; }
+        stop(); state = 'idle'; totalDur = 0; closePop(); render();
+      });
+      resetBtn.addEventListener('contextmenu', (e) => { e.preventDefault(); resetPresets(); });
+      closeBtn.addEventListener('click', () => closePop());
+      presetBtns.forEach((b, idx) => {
+        b.addEventListener('click', (e) => {
+          if (e.altKey || e.ctrlKey) { handlePresetSecondary(idx); return; }
+          start(Number(b.dataset.sec));
+        });
+        b.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          handlePresetSecondary(idx);
+        });
       });
     })();
   </script>

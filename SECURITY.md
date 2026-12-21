@@ -6,8 +6,8 @@ Security fixes are released on the latest `1.x` version of BasicTimer:
 
 | Version | Supported |
 | :--- | :---: |
-| `1.4.x` (latest) | Yes |
-| `< 1.4.0` | Upgrade to latest |
+| `1.5.x` (latest) | Yes |
+| `< 1.5.0` | Upgrade to latest |
 
 ---
 

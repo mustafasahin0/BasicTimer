@@ -1,4 +1,4 @@
-VERSION := 1.4.0
+VERSION := 1.5.0
 APP := BasicTimer.app
 BIN := $(APP)/Contents/MacOS/BasicTimer
 PLIST := $(APP)/Contents/Info.plist
@@ -8,7 +8,7 @@ DMG := dist/BasicTimer-$(VERSION)-universal.dmg
 
 CFLAGS := -Os -flto -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0
 TEST_CFLAGS := -Os -Wall -Wextra -Werror -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0
-LDFLAGS := -Wl,-dead_strip -framework AppKit -framework CoreText -framework QuartzCore
+LDFLAGS := -Wl,-dead_strip -framework AppKit -framework CoreText -framework QuartzCore -framework ServiceManagement
 
 .PHONY: all universal test icon dmg install run clean
 

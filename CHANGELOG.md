@@ -2,6 +2,15 @@
 
 All notable changes to **BasicTimer** are documented in this file.
 
+## [1.5.0] - 2026-12-20
+
+### Added & Improved
+- **Native Launch at Login (`SMAppService`)**: Added a dedicated full-width **Launch at Login** toggle row with a native-style pill switch inside the popover (and `L` keyboard shortcut when the input field is empty), matching QuietBar and ClipBar. Includes explicit `SMAppServiceStatusRequiresApproval` handling (`Approve ↗` opens **System Settings → Login Items**) and dimmed fallback when run outside a `.app` bundle.
+- **Zero-overhead lazy Login Item checks**: Queries `SMAppService` strictly on popover open and toggle (never at startup or on timer ticks), keeping `0.0%` idle CPU and `~13 MB` physical memory footprint intact.
+- **Tests, guardrails & preview**: Added Launch at Login unit tests (`tests/test_basictimer.m`), updated the `otool -L` zero-bloat CI guardrail to the 9 core macOS libraries (`+ServiceManagement`), and refreshed `docs/preview.png` and the interactive web demo in `docs/index.html`.
+
+**Assets**: `BasicTimer-1.5.0-universal.dmg` (macOS 13+ Apple Silicon & Intel, 1.6 MB) · `SHA256SUMS.txt`
+
 ## [1.4.0] - 2026-12-19
 
 ### Added & Improved

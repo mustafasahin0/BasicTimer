@@ -10,7 +10,7 @@ Every change MUST preserve BasicTimer's zero-bloat architecture (enforced in `.g
 
 - **Single-file Pure Objective-C + C** (`BasicTimer.m`, `clang`, `-Os -flto -fvisibility=hidden -Wall -Wextra -Werror -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0`, `LSUIElement = true`).
 - **Forbidden**: Swift, SwiftUI, Electron, `NSTextField` / `NSTextView` / TextKit / Spellcheck / ICU, `NSMenu`, `NSURLSession` / `CFNetwork`, `NSSound` / `CoreAudio`, third-party dependencies, Dock icons, or 1–60 Hz polling timers when idle or when > 1 minute remains.
-- **Allowed linked libraries only** (strict 8-library `otool -L` CI guardrail): `AppKit`, `CoreText`, `QuartzCore`, `Foundation`, `CoreFoundation`, `CoreGraphics`, `libobjc.A`, `libSystem.B`.
+- **Allowed linked libraries only** (strict 9-library `otool -L` CI guardrail): `AppKit`, `CoreText`, `QuartzCore`, `ServiceManagement`, `Foundation`, `CoreFoundation`, `CoreGraphics`, `libobjc.A`, `libSystem.B`.
 - **Targets & CI Caps**: Universal binary (`arm64` + `x86_64`) **≤ 300 KB** (`307,200 B`), **`~13 MB` physical footprint** (`~0.1%` RAM), **`0.0%` CPU** when idle or > 1 minute remaining.
 
 ---
@@ -37,7 +37,7 @@ make test
 # Strict universal build (matches CI flags & -Werror)
 make universal CFLAGS="-Os -flto -fvisibility=hidden -Wall -Wextra -Werror -Wno-unused-parameter -fobjc-arc -mmacosx-version-min=13.0"
 
-# Verify signature, <= 300 KB size, and strict 8-library otool -L guardrail
+# Verify signature, <= 300 KB size, and strict 9-library otool -L guardrail
 codesign --verify --deep --strict BasicTimer.app
 stat -f%z BasicTimer.app/Contents/MacOS/BasicTimer
 otool -L BasicTimer.app/Contents/MacOS/BasicTimer

@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <malloc/malloc.h>
 #include <ctype.h>
 #include <fcntl.h>
@@ -179,6 +180,41 @@ typedef NS_ENUM(int, BasicTimerURLAction) {
     BTURLActionReset = 6,
     BTURLActionOpen = 7,
 };
+
+typedef NS_ENUM(int, LaunchAtLoginState) {
+    LaunchAtLoginStateUnavailable = 0,
+    LaunchAtLoginStateDisabled = 1,
+    LaunchAtLoginStateEnabled = 2,
+    LaunchAtLoginStateRequiresApproval = 3,
+};
+
+static LaunchAtLoginState launch_login_state_from_sm_status(BOOL isAppBundle, int smStatus) {
+    if (!isAppBundle) return LaunchAtLoginStateUnavailable;
+    if (@available(macOS 13.0, *)) {
+        if (smStatus == (int)SMAppServiceStatusEnabled) {
+            return LaunchAtLoginStateEnabled;
+        }
+        if (smStatus == (int)SMAppServiceStatusRequiresApproval) {
+            return LaunchAtLoginStateRequiresApproval;
+        }
+        return LaunchAtLoginStateDisabled;
+    }
+    return LaunchAtLoginStateUnavailable;
+}
+
+static const char *launch_login_hover_hint(LaunchAtLoginState state) {
+    switch (state) {
+        case LaunchAtLoginStateEnabled:
+            return "Starts at macOS login \xC2\xB7 L to toggle";
+        case LaunchAtLoginStateDisabled:
+            return "Start at macOS login \xC2\xB7 L to toggle";
+        case LaunchAtLoginStateRequiresApproval:
+            return "Approve in Settings \xE2\x86\x92 Login Items";
+        case LaunchAtLoginStateUnavailable:
+        default:
+            return "Requires BasicTimer.app bundle";
+    }
+}
 
 static int glyph_index_for_char(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -1219,6 +1255,7 @@ static void build_lock_path(char *out, size_t cap) {
 - (void)inputViewDidTogglePause;
 - (void)inputViewDidRequestReset;
 - (void)inputViewDidRequestQuit;
+- (void)inputViewDidToggleLaunchAtLogin;
 - (void)inputViewDidRequestUpdateAction;
 - (void)inputViewDidCancel;
 @end
@@ -1238,6 +1275,7 @@ static void build_lock_path(char *out, size_t cap) {
             remainingSeconds:(int)remainingSeconds
                 lastDuration:(int)lastDuration
                presetSeconds:(const int *)presetSeconds
+          launchAtLoginState:(LaunchAtLoginState)launchAtLoginState
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
                latestVersion:(const char *)latestVersion;
@@ -1247,6 +1285,7 @@ static void build_lock_path(char *out, size_t cap) {
         remainingSeconds:(int)remainingSeconds
             lastDuration:(int)lastDuration;
 - (void)updatePresets:(const int *)presetSeconds flashIndex:(int)flashIndex;
+- (void)updateLaunchAtLoginState:(LaunchAtLoginState)launchAtLoginState;
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion;
 - (void)flashError;
 @end
@@ -1259,25 +1298,27 @@ static void build_lock_path(char *out, size_t cap) {
     int _presetSeconds[4];
     char _presetLabels[4][8];
     int _len;
-    int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 4 = update footer, 10..13 = preset 0..3
+    int _hoveredHit; // 0 = none, 1 = pause/play, 2 = reset, 3 = quit, 4 = update footer, 5 = launch at login, 10..13 = preset 0..3
     int _editingPresetIndex; // -1 = normal timer input, 0..3 = editing that preset pill
     int _savedPresetFlash; // -1 = none, 0..3 = saved pill, -2 = all pills reset
     int _remainingSeconds;
     int _lastDuration;
     TimerVisualState _timerState;
+    LaunchAtLoginState _launchAtLoginState;
     UpdateCheckState _updateState;
     BOOL _errorFlash;
     NSTrackingArea *_trackingArea;
 }
 
-static const NSRect kFieldRect  = {{7.0, 57.0}, {134.0, 26.0}};
-static const NSRect kPauseRect  = {{147.0, 57.0}, {24.0, 26.0}};
-static const NSRect kResetRect  = {{174.0, 57.0}, {24.0, 26.0}};
-static const NSRect kQuitRect   = {{201.0, 57.0}, {24.0, 26.0}};
+static const NSRect kFieldRect  = {{7.0, 86.0}, {134.0, 26.0}};
+static const NSRect kPauseRect  = {{147.0, 86.0}, {24.0, 26.0}};
+static const NSRect kResetRect  = {{174.0, 86.0}, {24.0, 26.0}};
+static const NSRect kQuitRect   = {{201.0, 86.0}, {24.0, 26.0}};
+static const NSRect kLoginRect  = {{7.0, 26.0}, {218.0, 23.0}};
 static const NSRect kUpdateRect = {{112.0, 4.0}, {114.0, 18.0}};
 
 static NSRect preset_rect_at(int i) {
-    return NSMakeRect(7.0 + (CGFloat)i * 56.0, 26.0, 50.0, 23.0);
+    return NSMakeRect(7.0 + (CGFloat)i * 56.0, 55.0, 50.0, 23.0);
 }
 
 - (void)applyPresets:(const int *)presetSeconds {
@@ -1293,6 +1334,7 @@ static NSRect preset_rect_at(int i) {
             remainingSeconds:(int)remainingSeconds
                 lastDuration:(int)lastDuration
                presetSeconds:(const int *)presetSeconds
+          launchAtLoginState:(LaunchAtLoginState)launchAtLoginState
               currentVersion:(const char *)currentVersion
                  updateState:(UpdateCheckState)updateState
                latestVersion:(const char *)latestVersion {
@@ -1301,12 +1343,13 @@ static NSRect preset_rect_at(int i) {
     } else {
         strlcpy(_placeholder, kDefaultPlaceholder, sizeof(_placeholder));
     }
-    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.4.0", sizeof(_currentVersion));
+    strlcpy(_currentVersion, (currentVersion && currentVersion[0]) ? currentVersion : "v1.5.0", sizeof(_currentVersion));
     strlcpy(_latestVersion, latestVersion ? latestVersion : "", sizeof(_latestVersion));
     [self applyPresets:presetSeconds];
     _editingPresetIndex = -1;
     _savedPresetFlash = -1;
     _timerState = state;
+    _launchAtLoginState = launchAtLoginState;
     _updateState = updateState;
     _remainingSeconds = remainingSeconds > 0 ? remainingSeconds : 0;
     _lastDuration = lastDuration > 0 ? lastDuration : 0;
@@ -1354,6 +1397,12 @@ static NSRect preset_rect_at(int i) {
             [strongSelf setNeedsDisplay:YES];
         });
     }
+}
+
+- (void)updateLaunchAtLoginState:(LaunchAtLoginState)launchAtLoginState {
+    if (_launchAtLoginState == launchAtLoginState) return;
+    _launchAtLoginState = launchAtLoginState;
+    [self setNeedsDisplay:YES];
 }
 
 - (void)updateFooterState:(UpdateCheckState)updateState latestVersion:(const char *)latestVersion {
@@ -1666,6 +1715,84 @@ static NSRect preset_rect_at(int i) {
         CFRelease(str);
     }
 
+    // 5b. Dedicated Launch at Login toggle row (matching QuietBar & ClipBar)
+    {
+        BOOL loginAvail = (_launchAtLoginState != LaunchAtLoginStateUnavailable);
+        BOOL loginOn = (_launchAtLoginState == LaunchAtLoginStateEnabled);
+        BOOL needsApprove = (_launchAtLoginState == LaunchAtLoginStateRequiresApproval);
+        BOOL loginHov = (_hoveredHit == 5 && loginAvail);
+
+        CGPathRef loginPill = CGPathCreateWithRoundedRect(NSInsetRect(kLoginRect, 0.5, 0.5), 6.5, 6.5, NULL);
+        CGContextSetRGBFillColor(ctx,
+                                 isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                 loginHov ? (isDark ? 0.15 : 0.10) : (isDark ? 0.06 : 0.04));
+        CGContextAddPath(ctx, loginPill);
+        CGContextFillPath(ctx);
+
+        CGContextSetRGBStrokeColor(ctx,
+                                   isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                   loginHov ? (isDark ? 0.22 : 0.16) : (isDark ? 0.09 : 0.08));
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextAddPath(ctx, loginPill);
+        CGContextStrokePath(ctx);
+        CGPathRelease(loginPill);
+
+        NSFont *loginFont = [NSFont systemFontOfSize:11.5 weight:(loginOn ? NSFontWeightMedium : NSFontWeightRegular)];
+        CTFontRef ctLogin = (__bridge CTFontRef)loginFont;
+        CGFloat loginCapH = CTFontGetCapHeight(ctLogin);
+        CGFloat loginTextY = kLoginRect.origin.y + floor((kLoginRect.size.height - loginCapH) * 0.5) + 0.5;
+        CGColorRef loginLabelCol = !loginAvail ? muted : ((loginOn || loginHov) ? iconHover : presetFg);
+        [self drawText:"Launch at Login"
+               atPoint:NSMakePoint(kLoginRect.origin.x + 9.0, loginTextY)
+                  font:ctLogin
+                 color:loginLabelCol
+              outWidth:NULL];
+
+        if (needsApprove) {
+            NSFont *appFont = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+            CTFontRef ctApp = (__bridge CTFontRef)appFont;
+            CGColorRef amberCG = CGColorCreateSRGB(1.0, isDark ? 0.624 : 0.584, isDark ? 0.039 : 0.0, 1.0);
+            const char *appLbl = "Approve \xE2\x86\x97";
+            CFStringRef as = CFStringCreateWithCString(kCFAllocatorDefault, appLbl, kCFStringEncodingUTF8);
+            const void *akeys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+            const void *avals[2] = { ctApp, amberCG };
+            CFDictionaryRef aattrs = CFDictionaryCreate(kCFAllocatorDefault, akeys, avals, 2,
+                                                        &kCFTypeDictionaryKeyCallBacks,
+                                                        &kCFTypeDictionaryValueCallBacks);
+            CFAttributedStringRef aastr = CFAttributedStringCreate(kCFAllocatorDefault, as, aattrs);
+            CTLineRef aline = CTLineCreateWithAttributedString(aastr);
+            double aw = CTLineGetTypographicBounds(aline, NULL, NULL, NULL);
+            CGContextSetTextPosition(ctx, NSMaxX(kLoginRect) - 9.0 - ceil(aw), loginTextY);
+            CTLineDraw(aline, ctx);
+            CFRelease(aline);
+            CFRelease(aastr);
+            CFRelease(aattrs);
+            CFRelease(as);
+            CGColorRelease(amberCG);
+        } else {
+            CGFloat swW = 26.0, swH = 14.0;
+            NSRect swRect = NSMakeRect(NSMaxX(kLoginRect) - 9.0 - swW,
+                                       kLoginRect.origin.y + (kLoginRect.size.height - swH) * 0.5,
+                                       swW, swH);
+            CGPathRef swPath = CGPathCreateWithRoundedRect(swRect, 7.0, 7.0, NULL);
+            if (loginOn) {
+                CGContextSetRGBFillColor(ctx, 0.19, isDark ? 0.82 : 0.65, 0.35, 1.0);
+            } else {
+                CGContextSetRGBFillColor(ctx,
+                                         isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0, isDark ? 1.0 : 0.0,
+                                         loginAvail ? (isDark ? 0.22 : 0.18) : (isDark ? 0.10 : 0.08));
+            }
+            CGContextAddPath(ctx, swPath);
+            CGContextFillPath(ctx);
+            CGPathRelease(swPath);
+
+            CGFloat knobCX = loginOn ? (NSMaxX(swRect) - 7.0) : (NSMinX(swRect) + 7.0);
+            CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, loginAvail ? 0.96 : 0.45);
+            CGContextAddArc(ctx, knobCX, NSMidY(swRect), 5.0, 0.0, 2.0 * M_PI, 0);
+            CGContextFillPath(ctx);
+        }
+    }
+
     // 6. Subtle version & update-check footer (or contextual hover/edit hint)
     NSFont *footFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     NSFont *footBold = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
@@ -1693,6 +1820,8 @@ static NSRect preset_rect_at(int i) {
         strlcpy(hintBuf, "Reset \xC2\xB7 \xE2\x8C\xA5-click resets pills", sizeof(hintBuf));
     } else if (_hoveredHit == 3) {
         strlcpy(hintBuf, "Quit BasicTimer", sizeof(hintBuf));
+    } else if (_hoveredHit == 5) {
+        strlcpy(hintBuf, launch_login_hover_hint(_launchAtLoginState), sizeof(hintBuf));
     } else if (_hoveredHit >= 10 && _hoveredHit < 10 + kPresetCount) {
         int pidx = _hoveredHit - 10;
         if (_len == 0) {
@@ -1795,6 +1924,7 @@ static NSRect preset_rect_at(int i) {
     if (NSPointInRect(p, kResetRect)) return 2;
     if (NSPointInRect(p, kQuitRect)) return 3;
     if (NSPointInRect(p, kUpdateRect)) return 4;
+    if (NSPointInRect(p, kLoginRect)) return 5;
     for (int i = 0; i < kPresetCount; i++) {
         if (NSPointInRect(p, preset_rect_at(i))) return 10 + i;
     }
@@ -1908,6 +2038,10 @@ static NSRect preset_rect_at(int i) {
             if (ch == ' ') { [self.delegate inputViewDidTogglePause]; return; }
             if (ch == 'q' || ch == 'Q') { [self.delegate inputViewDidRequestQuit]; return; }
             if (ch == 'r' || ch == 'R') { [self.delegate inputViewDidRequestReset]; return; }
+            if ((ch == 'l' || ch == 'L') && _launchAtLoginState != LaunchAtLoginStateUnavailable) {
+                [self.delegate inputViewDidToggleLaunchAtLogin];
+                return;
+            }
         }
         if (ch == '+' || ch == '-' || ch == '@') {
             _buf[_len++] = (char)ch;
@@ -1990,6 +2124,10 @@ static NSRect preset_rect_at(int i) {
         [self.delegate inputViewDidRequestQuit];
     } else if (hit == 4) {
         [self.delegate inputViewDidRequestUpdateAction];
+    } else if (hit == 5) {
+        if (_launchAtLoginState != LaunchAtLoginStateUnavailable) {
+            [self.delegate inputViewDidToggleLaunchAtLogin];
+        }
     } else if (hit >= 10 && hit < 10 + kPresetCount) {
         _editingPresetIndex = -1;
         [self.delegate inputViewDidSubmitSeconds:_presetSeconds[hit - 10]];
@@ -2022,6 +2160,7 @@ static NSRect preset_rect_at(int i) {
     int _lastDurationSeconds;
     int _presetSeconds[4];
     TimerVisualState _state;
+    LaunchAtLoginState _launchAtLoginState;
     char _currentVersion[16];
     char _latestVersion[16];
     char _lastA11y[48];
@@ -2033,10 +2172,11 @@ static NSRect preset_rect_at(int i) {
     if (ver.length > 0 && ver.length < 14) {
         snprintf(_currentVersion, sizeof(_currentVersion), "v%s", [ver UTF8String]);
     } else {
-        strlcpy(_currentVersion, "v1.4.0", sizeof(_currentVersion));
+        strlcpy(_currentVersion, "v1.5.0", sizeof(_currentVersion));
     }
     _latestVersion[0] = '\0';
     _lastA11y[0] = '\0';
+    _launchAtLoginState = LaunchAtLoginStateUnavailable;
     _updateState = UpdateCheckStateIdle;
     _lastAutoCloseMonotonic = 0.0;
     _lastAutoCloseMouse = NSZeroPoint;
@@ -2370,7 +2510,7 @@ static NSRect preset_rect_at(int i) {
     if (!screen) screen = btn.window.screen ?: [NSScreen mainScreen];
 
     NSRect vf = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 875);
-    CGFloat w = 232.0, h = 90.0;
+    CGFloat w = 232.0, h = 119.0;
 
     NSRect btnScreenRect = btn.window ? [btn.window convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
     CGFloat x, y;
@@ -2424,6 +2564,8 @@ static NSRect preset_rect_at(int i) {
         _updateState = UpdateCheckStateIdle;
     }
 
+    [self refreshLaunchAtLoginState];
+
     InputView *iv = [[InputView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     iv.delegate = self;
     [iv configurePlaceholder:peek
@@ -2431,6 +2573,7 @@ static NSRect preset_rect_at(int i) {
             remainingSeconds:remForPeek
                 lastDuration:_lastDurationSeconds
                presetSeconds:_presetSeconds
+          launchAtLoginState:_launchAtLoginState
               currentVersion:_currentVersion
                  updateState:_updateState
                latestVersion:_latestVersion];
@@ -2591,6 +2734,54 @@ static NSRect preset_rect_at(int i) {
     [self closeInputPanel];
     [self stopTimer];
     [NSApp terminate:nil];
+}
+
+- (void)refreshLaunchAtLoginState {
+    BOOL isApp = ([[[NSBundle mainBundle] bundleURL].pathExtension caseInsensitiveCompare:@"app"] == NSOrderedSame);
+    if (!isApp) {
+        _launchAtLoginState = LaunchAtLoginStateUnavailable;
+        return;
+    }
+    if (@available(macOS 13.0, *)) {
+        SMAppServiceStatus st = [SMAppService mainAppService].status;
+        _launchAtLoginState = launch_login_state_from_sm_status(YES, (int)st);
+    } else {
+        _launchAtLoginState = LaunchAtLoginStateUnavailable;
+    }
+}
+
+- (void)inputViewDidToggleLaunchAtLogin {
+    if (@available(macOS 13.0, *)) {
+        BOOL isApp = ([[[NSBundle mainBundle] bundleURL].pathExtension caseInsensitiveCompare:@"app"] == NSOrderedSame);
+        if (!isApp) return;
+
+        SMAppService *svc = [SMAppService mainAppService];
+        SMAppServiceStatus st = svc.status;
+        BOOL openSettings = NO;
+
+        if (st == SMAppServiceStatusEnabled) {
+            [svc unregisterAndReturnError:nil];
+        } else if (st == SMAppServiceStatusRequiresApproval) {
+            openSettings = YES;
+        } else {
+            NSError *err = nil;
+            if (![svc registerAndReturnError:&err] && svc.status == SMAppServiceStatusRequiresApproval) {
+                openSettings = YES;
+            }
+        }
+
+        [self refreshLaunchAtLoginState];
+        if (openSettings) {
+            [self closeInputPanel];
+            [SMAppService openSystemSettingsLoginItems];
+        } else if ([_panel.contentView isKindOfClass:[InputView class]]) {
+            [(InputView *)_panel.contentView updateLaunchAtLoginState:_launchAtLoginState];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(), ^{
+                malloc_zone_pressure_relief(NULL, 0);
+            });
+        }
+    }
 }
 
 - (void)inputViewDidRequestUpdateAction {

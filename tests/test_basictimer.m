@@ -320,12 +320,43 @@ static void test_url_commands(void) {
 
     // Strict security & validation rejections
     EXPECT_FALSE(parse_url_command("basictimer://quit", 14, 0, 0, &act, &val));
+    EXPECT_FALSE(parse_url_command("basictimer://login", 14, 0, 0, &act, &val));
     EXPECT_FALSE(parse_url_command("https://github.com/mustafasahin0/BasicTimer", 14, 0, 0, &act, &val));
     EXPECT_FALSE(parse_url_command("basictimer://", 14, 0, 0, &act, &val));
     EXPECT_FALSE(parse_url_command("basictimer://start?d=5m%00", 14, 0, 0, &act, &val));
     EXPECT_FALSE(parse_url_command("basictimer://start?d=100h", 14, 0, 0, &act, &val));
     EXPECT_FALSE(parse_url_command("basictimer://pause/extra", 14, 0, 0, &act, &val));
     EXPECT_FALSE(parse_url_command("basictimer://25m?extra=1", 14, 0, 0, &act, &val));
+}
+
+static void test_launch_at_login_helpers(void) {
+    // Non-.app bundle is always unavailable regardless of SMAppServiceStatus
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(NO, (int)SMAppServiceStatusEnabled),
+                  LaunchAtLoginStateUnavailable);
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(NO, (int)SMAppServiceStatusRequiresApproval),
+                  LaunchAtLoginStateUnavailable);
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(NO, (int)SMAppServiceStatusNotRegistered),
+                  LaunchAtLoginStateUnavailable);
+
+    // .app bundle maps SMAppServiceStatus accurately
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(YES, (int)SMAppServiceStatusEnabled),
+                  LaunchAtLoginStateEnabled);
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(YES, (int)SMAppServiceStatusRequiresApproval),
+                  LaunchAtLoginStateRequiresApproval);
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(YES, (int)SMAppServiceStatusNotRegistered),
+                  LaunchAtLoginStateDisabled);
+    EXPECT_EQ_INT(launch_login_state_from_sm_status(YES, (int)SMAppServiceStatusNotFound),
+                  LaunchAtLoginStateDisabled);
+
+    // Hover hints cover every state cleanly
+    EXPECT_EQ_STR(launch_login_hover_hint(LaunchAtLoginStateEnabled),
+                  "Starts at macOS login \xC2\xB7 L to toggle");
+    EXPECT_EQ_STR(launch_login_hover_hint(LaunchAtLoginStateDisabled),
+                  "Start at macOS login \xC2\xB7 L to toggle");
+    EXPECT_EQ_STR(launch_login_hover_hint(LaunchAtLoginStateRequiresApproval),
+                  "Approve in Settings \xE2\x86\x92 Login Items");
+    EXPECT_EQ_STR(launch_login_hover_hint(LaunchAtLoginStateUnavailable),
+                  "Requires BasicTimer.app bundle");
 }
 
 static void test_lock_path(void) {
@@ -346,6 +377,7 @@ int main(void) {
     test_input_preview();
     test_sanitize_pasted_input();
     test_url_commands();
+    test_launch_at_login_helpers();
     test_lock_path();
 
     if (gFailures > 0) {

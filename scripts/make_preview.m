@@ -152,7 +152,7 @@ static void draw_menubar(CGContextRef ctx, CGRect card, const char *timerText, B
 static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, ox, oy);
-    CGRect bounds = CGRectMake(0, 0, 232.0, 90.0);
+    CGRect bounds = CGRectMake(0, 0, 232.0, 119.0);
 
     // Drop shadow
     CGContextSaveGState(ctx);
@@ -178,7 +178,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CGPathRelease(innerRim);
 
     // Input well
-    CGRect field = CGRectMake(7.0, 57.0, 134.0, 26.0);
+    CGRect field = CGRectMake(7.0, 86.0, 134.0, 26.0);
     CGPathRef well = CGPathCreateWithRoundedRect(CGRectInset(field, 0.5, 0.5), 7.0, 7.0, NULL);
     CGContextSetRGBFillColor(ctx, 0.09, 0.09, 0.10, 0.98);
     CGContextAddPath(ctx, well);
@@ -192,17 +192,17 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     // Exact peek text + caret
     CTFontRef phFont = (__bridge CTFontRef)[NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightRegular];
     CGColorRef muted = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.45);
-    draw_str(ctx, "24:17 left", 18.0, 65.5, phFont, muted, NULL);
+    draw_str(ctx, "24:17 left", 18.0, 94.5, phFont, muted, NULL);
     CGColorRelease(muted);
 
-    CGPathRef caret = CGPathCreateWithRoundedRect(CGRectMake(15.0, 62.5, 1.6, 15.0), 0.8, 0.8, NULL);
+    CGPathRef caret = CGPathCreateWithRoundedRect(CGRectMake(15.0, 91.5, 1.6, 15.0), 0.8, 0.8, NULL);
     CGContextSetRGBFillColor(ctx, 0.04, 0.52, 1.0, 0.95);
     CGContextAddPath(ctx, caret);
     CGContextFillPath(ctx);
     CGPathRelease(caret);
 
     // Pause icon (147..171)
-    CGPoint pc = CGPointMake(159.0, 70.0);
+    CGPoint pc = CGPointMake(159.0, 99.0);
     CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.68);
     CGPathRef b1 = CGPathCreateWithRoundedRect(CGRectMake(pc.x - 3.6, pc.y - 4.6, 2.4, 9.2), 0.9, 0.9, NULL);
     CGPathRef b2 = CGPathCreateWithRoundedRect(CGRectMake(pc.x + 1.2, pc.y - 4.6, 2.4, 9.2), 0.9, 0.9, NULL);
@@ -210,7 +210,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CGPathRelease(b1); CGPathRelease(b2);
 
     // Reset icon (174..198)
-    CGPoint rc = CGPointMake(186.0, 70.0);
+    CGPoint rc = CGPointMake(186.0, 99.0);
     CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.65);
     CGContextSetLineWidth(ctx, 1.55);
     CGContextSetLineCap(ctx, kCGLineCapRound);
@@ -225,7 +225,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CGContextStrokePath(ctx);
 
     // Quit icon (201..225)
-    CGPoint qc = CGPointMake(213.0, 70.0);
+    CGPoint qc = CGPointMake(213.0, 99.0);
     CGFloat d = 3.9;
     CGContextMoveToPoint(ctx, qc.x - d, qc.y - d); CGContextAddLineToPoint(ctx, qc.x + d, qc.y + d);
     CGContextMoveToPoint(ctx, qc.x - d, qc.y + d); CGContextAddLineToPoint(ctx, qc.x + d, qc.y - d);
@@ -238,7 +238,7 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
     CGColorRef pFg = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.82);
     CGColorRef pHi = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.98);
     for (int i = 0; i < 4; i++) {
-        CGRect pr = CGRectMake(7.0 + i * 56.0, 26.0, 50.0, 23.0);
+        CGRect pr = CGRectMake(7.0 + i * 56.0, 55.0, 50.0, 23.0);
         BOOL hi = (i == 2);
         CGPathRef pill = CGPathCreateWithRoundedRect(CGRectInset(pr, 0.5, 0.5), 6.5, 6.5, NULL);
         CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, hi ? 0.15 : 0.06);
@@ -254,11 +254,42 @@ static void draw_popover(CGContextRef ctx, CGFloat ox, CGFloat oy) {
                  pr.origin.y + floor((pr.size.height - capH) * 0.5) + 0.5, pFont, hi ? pHi : pFg, NULL);
     }
 
+    // Dedicated Launch at Login toggle row
+    CGRect loginRect = CGRectMake(7.0, 26.0, 218.0, 23.0);
+    CGPathRef loginPill = CGPathCreateWithRoundedRect(CGRectInset(loginRect, 0.5, 0.5), 6.5, 6.5, NULL);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.06);
+    CGContextAddPath(ctx, loginPill);
+    CGContextFillPath(ctx);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.09);
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextAddPath(ctx, loginPill);
+    CGContextStrokePath(ctx);
+    CGPathRelease(loginPill);
+
+    CTFontRef loginFont = (__bridge CTFontRef)[NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    CGFloat loginCapH = CTFontGetCapHeight(loginFont);
+    draw_str(ctx, "Launch at Login",
+             loginRect.origin.x + 9.0,
+             loginRect.origin.y + floor((loginRect.size.height - loginCapH) * 0.5) + 0.5,
+             loginFont, pHi, NULL);
+
+    CGRect swRect = CGRectMake(CGRectGetMaxX(loginRect) - 9.0 - 26.0,
+                               loginRect.origin.y + (loginRect.size.height - 14.0) * 0.5,
+                               26.0, 14.0);
+    CGPathRef swPath = CGPathCreateWithRoundedRect(swRect, 7.0, 7.0, NULL);
+    CGContextSetRGBFillColor(ctx, 0.19, 0.82, 0.35, 1.0);
+    CGContextAddPath(ctx, swPath);
+    CGContextFillPath(ctx);
+    CGPathRelease(swPath);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.96);
+    CGContextAddArc(ctx, CGRectGetMaxX(swRect) - 7.0, CGRectGetMidY(swRect), 5.0, 0.0, 2.0 * M_PI, 0);
+    CGContextFillPath(ctx);
+
     // Subtle version & update footer
     CTFontRef fFont = (__bridge CTFontRef)[NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
     CGColorRef fMuted = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.34);
     CGColorRef fGreen = CGColorCreateSRGB(0.19, 0.82, 0.35, 0.85);
-    draw_str(ctx, "v1.4.0", 9.0, 9.0, fFont, fMuted, NULL);
+    draw_str(ctx, "v1.5.0", 9.0, 9.0, fFont, fMuted, NULL);
     const char *upd = "Up to date";
     CGFloat uw = measure_str(upd, fFont);
     draw_str(ctx, upd, 223.0 - ceil(uw), 9.0, fFont, fGreen, NULL);
@@ -312,10 +343,10 @@ int main(int argc, const char *argv[]) {
         draw_rounded_card(ctx, leftCard, 14.0);
         CGFloat tcx = 0;
         draw_menubar(ctx, leftCard, "24m", NO, NO, 0.96, &tcx);
-        draw_popover(ctx, floor(tcx - 116.0), CGRectGetMaxY(leftCard) - 28.0 - 90.0 - 10.0);
+        draw_popover(ctx, floor(tcx - 116.0), CGRectGetMaxY(leftCard) - 28.0 - 119.0 - 10.0);
 
         draw_str(ctx, "Compact Zero-TextKit Popover", leftCard.origin.x + 20.0, leftCard.origin.y + 42.0, capBold, fgMain, NULL);
-        draw_str(ctx, "Live MM:SS peek, @14:30 targets, +5/-5 & editable presets", leftCard.origin.x + 20.0, leftCard.origin.y + 22.0, capSub, fgMute, NULL);
+        draw_str(ctx, "Live MM:SS peek, @14:30 targets, presets & Launch at Login", leftCard.origin.x + 20.0, leftCard.origin.y + 22.0, capSub, fgMute, NULL);
 
         // Top-right card: Final-minute 1s countdown
         CGRect trCard = CGRectMake(438.0, 166.0, 298.0, 126.0);

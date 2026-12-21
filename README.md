@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.4.0-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
+  <a href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.5.0-universal.dmg"><strong>Download DMG (Universal · Apple Silicon &amp; Intel)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://mustafasahin0.github.io/BasicTimer/"><strong>Live Website &amp; Interactive Demo</strong></a>
   &nbsp;·&nbsp;
@@ -55,8 +55,9 @@ Most macOS menu bar timers pull in Electron, SwiftUI, `NSTextView`/TextKit, or p
 - **Pause / Resume**: Press `Space`, click the inline `⏸`/`▶` button, or **Right-click / `⌥`-click / `⌃`-click** the menubar timer (snaps the progress bar, dims digits, and drops CPU to `0.0%`).
 - **Finish alert (click to dismiss)**: At `00:00`, turns into a crisp Apple `systemRed` pill with 5 smooth GPU-composited pulses (respects macOS Reduce Motion), then stays solid red. Left-clicking the menubar during or after the pulse clears the red alert and opens the popover (Right/`⌥`/`⌃`-click dismisses quietly without opening it).
 - **`basictimer://` URL automation**: Trigger timers from Apple Shortcuts, Raycast, Alfred, Stream Deck, or Terminal (`open "basictimer://25m"`, `basictimer://@14:30`, `basictimer://+5`, `basictimer://pause`, `basictimer://resume`, `basictimer://toggle`, `basictimer://reset`, `basictimer://open`) with zero background daemons.
-- **Keyboard shortcuts**: `Enter` start · `Space` pause/resume · `⌘V` paste · `⌘⌫` clear · `r` / `⌘R` reset · `q` / `⌘Q` quit · `Esc` close.
-- **Zero-overhead update check**: Runs a single out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check (no `CFNetwork`/`NSURLSession` loaded in RAM) once after launch and on-demand from the popover footer (`v1.4.0 · Check updates`), opening GitHub Releases in your browser when a newer version is available.
+- **Native Launch at Login (`SMAppService`)**: Dedicated one-click **Launch at Login** toggle switch inside the popover (or press `L` with an empty input field) using Apple's native macOS 13+ Login Items API—queried lazily only when the popover opens (`0.0%` extra CPU, no background daemons, and opens **System Settings → Login Items** automatically if approval is needed).
+- **Keyboard shortcuts**: `Enter` start · `Space` pause/resume · `L` Launch at Login · `⌘V` paste · `⌘⌫` clear · `r` / `⌘R` reset · `q` / `⌘Q` quit · `Esc` close.
+- **Zero-overhead update check**: Runs a single out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check (no `CFNetwork`/`NSURLSession` loaded in RAM) once after launch and on-demand from the popover footer (`v1.5.0 · Check updates`), opening GitHub Releases in your browser when a newer version is available.
 
 ---
 
@@ -72,7 +73,7 @@ brew upgrade --cask basictimer
 ```
 
 ### Option 2: Download Release DMG
-1. Download [`BasicTimer-1.4.0-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.4.0-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
+1. Download [`BasicTimer-1.5.0-universal.dmg`](https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.5.0-universal.dmg) from [Releases](https://github.com/mustafasahin0/BasicTimer/releases/latest).
 2. Open the DMG and drag **BasicTimer** into **Applications**.
 
 > **First launch (unsigned open-source build):** Because this free project is ad-hoc signed rather than notarized with a paid Apple Developer account, macOS will ask you to approve it on first launch. Open **System Settings → Privacy & Security** and click **Open Anyway** (or right-click `BasicTimer.app` → **Open**).
@@ -90,7 +91,7 @@ Other Make targets:
 - `make universal` — build Universal Binary (`arm64` + `x86_64`) `BasicTimer.app`
 - `make test` — run pure-C unit tests (parser, overflow bounds, formatter, presets, update check)
 - `make icon` — regenerate `Resources/AppIcon.icns` & `docs/icon.png` from `scripts/make_icon.m`
-- `make dmg` — build `dist/BasicTimer-1.4.0-universal.dmg`
+- `make dmg` — build `dist/BasicTimer-1.5.0-universal.dmg`
 - `make clean` — remove build artifacts
 
 ---

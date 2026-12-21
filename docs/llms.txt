@@ -10,12 +10,12 @@ BasicTimer is a single-file pure Objective-C (`AppKit` + `QuartzCore`) menu bar 
 - Developers, writers, and students who want a fast Pomodoro (`25m`), deep-work (`50m`), or quick break (`5m`, `15m`) countdown timer without Electron, SwiftUI, Dock icons, subscriptions, accounts, or telemetry.
 - Power users who want to trigger menu bar timers from Apple Shortcuts, Raycast, Alfred, Stream Deck, or Terminal via `basictimer://` URLs without running background daemons.
 
-## Measured Resource Benchmarks (v1.4.0)
+## Measured Resource Benchmarks (v1.5.0)
 
 - **Physical Memory (`footprint`)**: 13 MB clean (~0.1% RAM on typical Macs)
 - **CPU Usage**: 0.0% when idle, paused, finished, or counting down with > 1 minute remaining
 - **Universal Binary Size**: 220 KB (`arm64` + `x86_64`, stripped LTO)
-- **Linked Frameworks**: Only 8 core macOS system libraries (`AppKit`, `CoreText`, `QuartzCore`, `Foundation`, `CoreFoundation`, `CoreGraphics`, `libobjc`, `libSystem`) — zero CoreAudio, zero CFNetwork, zero third-party dependencies
+- **Linked Frameworks**: Only 9 core macOS system libraries (`AppKit`, `CoreText`, `QuartzCore`, `ServiceManagement`, `Foundation`, `CoreFoundation`, `CoreGraphics`, `libobjc`, `libSystem`) — zero CoreAudio, zero CFNetwork, zero third-party dependencies
 - **Architecture**: Direct `CALayer` Retina glyph-atlas renderer, adaptive 1-minute to 1-second monotonic (`CLOCK_MONOTONIC_RAW`) wakeups, and an ephemeral zero-TextKit CoreGraphics popover deallocated immediately on close
 
 ## Core Features
@@ -26,6 +26,7 @@ BasicTimer is a single-file pure Objective-C (`AppKit` + `QuartzCore`) menu bar 
 - **Subtle 1.5px progress hairline**: Light/Dark-adaptive progress indicator beneath the menu bar digits with 0.0% extra CPU wakeups.
 - **Live `MM:SS` peek & seamless resilience**: Click the menu bar while in minute mode (`24m`) to inspect exact seconds (`24:17 left`); survives Mac sleep, NTP/DST clock jumps, app restarts, and Homebrew upgrades.
 - **Pause, Resume & Red Finish Alert**: Right-click / `⌥`-click / `⌃`-click the menu bar (or press `Space`) to pause/resume. At `00:00`, displays a pulsing Apple `systemRed` pill (respects Reduce Motion); left-click clears the alert and opens the popover (right-click dismisses quietly).
+- **Native Launch at Login (`SMAppService`)**: Dedicated toggle switch in the popover (`L` shortcut when input is empty) using macOS 13+ `SMAppService`, queried lazily only when the popover opens (`0.0%` extra CPU, no background daemons, and opens System Settings → Login Items if approval is required).
 - **Safe zero-overhead update check**: Optional out-of-process `/usr/bin/curl` strict-HTTPS `HEAD` check against GitHub Releases (never loads `CFNetwork` into RAM and never self-overwrites).
 
 ## URL Scheme Automation (`basictimer://`)
@@ -45,7 +46,7 @@ BasicTimer is a single-file pure Objective-C (`AppKit` + `QuartzCore`) menu bar 
 
 ## Specifications & Links
 
-- **Version**: 1.4.0
+- **Version**: 1.5.0
 - **Platform**: macOS 13.0 or later (Universal: Apple Silicon & Intel)
 - **Price & License**: Free, MIT License
 - **Website & Interactive Demo**: https://mustafasahin0.github.io/BasicTimer/

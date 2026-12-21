@@ -33,9 +33,9 @@
     "alternateName": "BasicTimer for macOS Menu Bar",
     "description": "Free, MIT open-source, ultra-minimal native macOS menu bar countdown and Pomodoro timer engineered in pure Objective-C for 13 MB physical memory, 0.0% idle CPU, and a 220 KB Universal Binary.",
     "url": "https://mustafasahin0.github.io/BasicTimer/",
-    "downloadUrl": "https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.4.0-universal.dmg",
+    "downloadUrl": "https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.5.0-universal.dmg",
     "codeRepository": "https://github.com/mustafasahin0/BasicTimer",
-    "softwareVersion": "1.4.0",
+    "softwareVersion": "1.5.0",
     "operatingSystem": "macOS 13.0 or later (Apple Silicon & Intel)",
     "applicationCategory": "UtilitiesApplication",
     "applicationSubCategory": "Countdown & Pomodoro Timer",
@@ -67,6 +67,7 @@
       "Flexible duration and clock-target input (5m, 1h30, @14:30, +5, -5) with live preview",
       "Customizable 1-click Pomodoro and deep-work presets (5m, 15m, 25m, 50m)",
       "Pulsing Apple systemRed 00:00 finish alert respecting macOS Reduce Motion",
+      "Native macOS 13+ Launch at Login toggle (SMAppService) with zero startup or idle overhead",
       "basictimer:// URL scheme automation for Apple Shortcuts, Raycast, Alfred, and Terminal",
       "Installable via Homebrew Cask, Universal DMG, or compiled from source"
     ]
@@ -305,7 +306,7 @@
 
     .demo-canvas {
       position: relative;
-      height: 170px;
+      height: 198px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -400,6 +401,54 @@
       background: rgba(10, 132, 255, 0.24);
       border-color: rgba(10, 132, 255, 0.85);
       color: #0a84ff;
+    }
+    .pop-login {
+      height: 23px;
+      padding: 0 9px;
+      border-radius: 6.5px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(255, 255, 255, 0.82);
+      font-size: 11.5px;
+      font-weight: 400;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .pop-login:hover {
+      background: rgba(255, 255, 255, 0.15);
+      border-color: rgba(255, 255, 255, 0.22);
+      color: #fff;
+    }
+    .pop-login.on {
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.96);
+    }
+    .login-switch {
+      position: relative;
+      width: 26px;
+      height: 14px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.22);
+      transition: background 0.15s ease;
+      flex-shrink: 0;
+    }
+    .login-switch.on {
+      background: #30d158;
+    }
+    .login-switch-knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.96);
+      transition: transform 0.15s ease;
+    }
+    .login-switch.on .login-switch-knob {
+      transform: translateX(12px);
     }
 
     /* Stats Grid */
@@ -530,21 +579,21 @@
     <header class="hero">
       <img class="hero-icon" src="icon.png" alt="BasicTimer macOS Icon" width="96" height="96" />
       <div>
-        <span class="pill-tag"><span class="dot"></span> v1.4.0 · Native Objective-C · macOS 13+ Universal · MIT Open Source</span>
+        <span class="pill-tag"><span class="dot"></span> v1.5.0 · Native Objective-C · macOS 13+ Universal · MIT Open Source</span>
       </div>
       <h1>A Mac menu bar timer that<br/>uses almost nothing.</h1>
       <p class="subtitle">
         Enter a time, watch it count down in your macOS menu bar, and get a pulsing red alert at <code>00:00</code>. Free, open-source, and zero bloat.
       </p>
       <div class="cta-row">
-        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.4.0-universal.dmg">
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/mustafasahin0/BasicTimer/releases/latest/download/BasicTimer-1.5.0-universal.dmg">
           ↓ Download BasicTimer.dmg
         </a>
         <a id="source-btn" class="btn btn-secondary" href="https://github.com/mustafasahin0/BasicTimer" target="_blank" rel="noopener">
           View Source
         </a>
       </div>
-      <p class="meta-note">v1.4.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · Homebrew Cask · MIT License</p>
+      <p class="meta-note">v1.5.0 · Universal (Apple Silicon &amp; Intel) · 1.6 MB DMG · Homebrew Cask · MIT License</p>
     </header>
 
     <!-- Live Interactive Demo -->
@@ -576,8 +625,12 @@
             <button class="preset-btn" data-sec="1500" title="Click to start · Right-click or ⌥-click to edit">25m</button>
             <button class="preset-btn" data-sec="3000" title="Click to start · Right-click or ⌥-click to edit">50m</button>
           </div>
+          <button id="demo-login" class="pop-login" type="button" title="Toggle Launch at Login (L)">
+            <span>Launch at Login</span>
+            <span id="demo-login-sw" class="login-switch"><span class="login-switch-knob"></span></span>
+          </button>
           <div id="demo-footer" style="display:flex;justify-content:space-between;align-items:center;padding:1px 3px 0;font-size:10.5px;color:rgba(255,255,255,0.36);">
-            <span id="demo-foot-left">v1.4.0</span>
+            <span id="demo-foot-left">v1.5.0</span>
             <span id="demo-foot-right" style="color:rgba(48,209,88,0.85);">Up to date</span>
           </div>
         </div>
@@ -626,7 +679,7 @@
       </div>
       <div class="feat">
         <h3>Smart Input, Live Preview &amp; Automation</h3>
-        <p>Supports <code>1h30</code>, <code>@14:30</code> / <code>@2:30pm</code>, <code>+5</code>/<code>-5</code>, live input previews, <code>⌘V</code> paste, inline editable presets, 1.5px progress hairline, restart resume, and <code>basictimer://</code> URLs.</p>
+        <p>Supports <code>1h30</code>, <code>@14:30</code> / <code>@2:30pm</code>, <code>+5</code>/<code>-5</code>, live input previews, <code>⌘V</code> paste, inline editable presets, native Launch at Login (<code>SMAppService</code>), 1.5px progress hairline, restart resume, and <code>basictimer://</code> URLs.</p>
       </div>
     </section>
 
@@ -664,7 +717,7 @@ cd BasicTimer && make install</pre>
         const user = host.replace('.github.io', '');
         const repo = window.location.pathname.split('/').filter(Boolean)[0] || 'BasicTimer';
         const base = `https://github.com/${user}/${repo}`;
-        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.4.0-universal.dmg`;
+        document.getElementById('download-btn').href = `${base}/releases/latest/download/BasicTimer-1.5.0-universal.dmg`;
         document.getElementById('source-btn').href = base;
         document.getElementById('nav-github').href = base;
       }
@@ -681,6 +734,8 @@ cd BasicTimer && make install</pre>
       const pauseBtn = document.getElementById('demo-pause');
       const resetBtn = document.getElementById('demo-reset');
       const closeBtn = document.getElementById('demo-close');
+      const loginBtn = document.getElementById('demo-login');
+      const loginSw = document.getElementById('demo-login-sw');
       const clockEl = document.getElementById('demo-clock');
       const footLeft = document.getElementById('demo-foot-left');
       const footRight = document.getElementById('demo-foot-right');
@@ -698,7 +753,8 @@ cd BasicTimer && make install</pre>
       let state = 'idle'; // idle | running | paused | finished
       let endAt = 0, totalDur = 0, pausedRem = 0, lastDur = 0, tid = null, popTid = null;
       let editingPreset = -1;
-      let hoveredHit = 0; // 0 none, 1 pause, 2 reset, 3 close, 10..13 preset
+      let launchAtLogin = false;
+      let hoveredHit = 0; // 0 none, 1 pause, 2 reset, 3 close, 5 login, 10..13 preset
 
       function parseSec(raw) {
         const s = raw.trim().toLowerCase();
@@ -821,6 +877,8 @@ cd BasicTimer && make install</pre>
           hint = 'Reset · ⌥-click resets pills';
         } else if (hoveredHit === 3) {
           hint = 'Close popover';
+        } else if (hoveredHit === 5) {
+          hint = launchAtLogin ? 'Starts at macOS login · L to toggle' : 'Start at macOS login · L to toggle';
         } else if (hoveredHit >= 10 && hoveredHit < 14) {
           const b = presetBtns[hoveredHit - 10];
           hint = input.value.trim()
@@ -844,7 +902,7 @@ cd BasicTimer && make install</pre>
           footLeft.style.fontWeight = accent ? '500' : '400';
           footRight.style.display = 'none';
         } else {
-          footLeft.textContent = 'v1.4.0';
+          footLeft.textContent = 'v1.5.0';
           footLeft.style.color = '';
           footLeft.style.fontWeight = '';
           footRight.style.display = '';
@@ -1073,6 +1131,11 @@ cd BasicTimer && make install</pre>
           togglePause();
           return;
         }
+        if ((e.key === 'l' || e.key === 'L') && input.value === '' && editingPreset < 0 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          toggleLogin();
+          return;
+        }
         if (e.key === 'Enter') {
           const v = input.value.trim();
           if (editingPreset >= 0) {
@@ -1139,6 +1202,13 @@ cd BasicTimer && make install</pre>
         setTimeout(() => presetBtns.forEach(b => b.classList.remove('editing')), 450);
       }
 
+      function toggleLogin() {
+        launchAtLogin = !launchAtLogin;
+        loginBtn.classList.toggle('on', launchAtLogin);
+        loginSw.classList.toggle('on', launchAtLogin);
+        refreshFooter();
+      }
+
       const bindHover = (el, hit) => {
         el.addEventListener('mouseenter', () => { hoveredHit = hit; refreshFooter(); });
         el.addEventListener('mouseleave', () => { if (hoveredHit === hit) { hoveredHit = 0; refreshFooter(); } });
@@ -1146,6 +1216,8 @@ cd BasicTimer && make install</pre>
       bindHover(pauseBtn, 1);
       bindHover(resetBtn, 2);
       bindHover(closeBtn, 3);
+      bindHover(loginBtn, 5);
+      loginBtn.addEventListener('click', toggleLogin);
       pauseBtn.addEventListener('click', () => { closePop(); togglePause(); });
       resetBtn.addEventListener('click', (e) => {
         if (e.altKey || e.ctrlKey) { resetPresets(); return; }
